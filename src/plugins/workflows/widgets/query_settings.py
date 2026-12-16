@@ -35,6 +35,7 @@ class QuerySettings(ConfigJoined):
                     'stretch_y': True,
                     'label_position': 'top',
                     'placeholder': 'SELECT ...',
+                    'highlighter': 'sql',
                 },
                 {
                     'text': 'Return type',

@@ -44,7 +44,7 @@
     "Effort": "Sforz",
     "Max budget": "Budget maximal",
     "Stop the turn once it costs this many USD.": "Fermar il turn uschespert ch'el custa uschè blers USD.",
-    "Force subscription login": "Sfurzar l'annunzia cun abunament",
+    "Use subscription login": "Sfurzar l'annunzia cun abunament",
     "Ignore API keys and bill your own Claude subscription login instead.": "Ignorar las clavs API e quintar empè cun l'agen abunament da Claude.",
     "Verbatim prompts": "Prompts pled per pled",
     "Send prompts as written: no @path file expansion or slash commands.": "Trametter ils prompts sco scrits: nagina extensiun da datotecas @via e nagins cumonds cun stritg.",

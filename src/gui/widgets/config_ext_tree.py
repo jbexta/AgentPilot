@@ -1,4 +1,4 @@
-from PySide6.QtCore import Signal, Slot, QRunnable, QTimer
+from PySide6.QtCore import Signal, Slot, QRunnable
 from PySide6.QtWidgets import *
 from PySide6.QtGui import Qt
 from typing_extensions import override

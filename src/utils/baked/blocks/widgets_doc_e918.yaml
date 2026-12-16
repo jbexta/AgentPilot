@@ -21,33 +21,37 @@ config:
         Ideally they extend ConfigWidget, or any other class derived from ConfigWidget
 
         Key built-in Widgets:
-        {{ ConfigWidget }}
-        {{ ConfigFields }}
-        {{ ConfigJoined }}
-        {{ ConfigTabs }}
-        {{ ConfigPages }}
-        {{ ConfigDBTree }}
 
-        a) ConfigFields - Schema-driven form builder
+        a) ConfigWidget - Base class of every widget
+        - Holds the widget's `config` dict
+        - Implements the responsibilities and propagation below
+        - Describes itself to agents with `agent_visualisation()`
+
+        b) ConfigFields - Schema-driven form builder
         - Takes a schema list defining fields
         - Dynamically instantiates Field widgets via get_field_widget()
         - Auto-binds values to/from config dict
 
-        b) ConfigDBTree - Database-backed tree view with config panel
+        c) ConfigDBTree - Database-backed tree view with config panel
         - Left panel: Tree view of database items (with folders)
         - Right panel: Configuration widget for selected item
         - Handles CRUD operations, search, filtering
 
-        c) ConfigJoined - Combines multiple widgets
+        d) ConfigJoined - Combines multiple widgets
         - Vertical or horizontal layout
         - Aggregates configs from child widgets
 
-        d) WorkflowSettings - Complex workflow designer
+        e) ConfigTabs / ConfigPages - Collections of named widgets
+        - ConfigTabs shows them as tabs, ConfigPages with a sidebar of page buttons
+        - ConfigPages builds each page when it's first shown
+        - `goto_page(name)` switches to a page
+
+        f) WorkflowSettings - Complex workflow designer
         - Visual graph editor with drag-drop
         - Combines header fields + workflow canvas + member config
         - A complete specialized configuration interface
 
-        e) Other specialized widgets:
+        g) Other specialized widgets:
         - AgentSettings, InputSettings, NotifSettings, etc.
         - Domain-specific configurations built from Fields/Widgets
 
@@ -56,9 +60,9 @@ config:
         - Schema building: `build_schema()` - construct UI from schema
         - Config loading: `load_config(json_config)` - populate from data source
         - UI loading: `load()` - load UI from the config
-        - Signal an update: `update_config()` - propagates up to root, runs save_config
+        - Signal an update: `update_config()` - runs `save_config()` at each level as it propagates up
         - Config extraction: `get_config()` - serialize current state
-        - Config saving: `save_config()` - persist to database
+        - Config saving: `save_config()` - persist to database: a ConfigDBTree saves to its selected row, other widgets only save if they have a `data_source`
 
         Propagation:
         a) Down from root to all leaf widgets:
@@ -66,15 +70,15 @@ config:
         -` load_config()`
         - `load()`
 
-        b) Up to root from any leaf widget:
+        b) Up from any leaf widget to the root, or the nearest ConfigDBTree:
         - `update_config()`
 
-        Any widget can set the boolean attribute `self.propagate_config`, which allows or prevents propagation of `load_config` and `update_config`.
-        It is **off by default**. Each widget takes its parent's value when it is constructed, and `update_config` checks the flag at every hop. A subtree that must save sets `self.propagate_config = True` in its root's `__init__`, **before** it builds any child widgets (see `MediaSettings.__init__`). Setting it on a leaf does nothing. If it's missing anywhere in the chain, `save_config` never runs.
+        Any widget can set the boolean attribute `self.propagate_config`. When it's off, the widget's `update_config` stops before its parent, a ConfigJoined parent leaves it out of `get_config`, and a ConfigTabs/ConfigPages parent skips it in `load_config`.
+        It is **off by default**, and each widget takes its parent's value when it is constructed. `update_config` checks the flag of every widget it passes through, so all of them need it on. Set `self.propagate_config = True` in the subtree root's `__init__`, **before** it builds any child widgets, so they inherit it (see `MediaSettings.__init__`). ConfigJoined and ConfigTable also take it as a `propagate_config` kwarg (ConfigTable defaults it to off). ConfigDBTree turns it off and ends propagation there.
 
         ## In-app tools (`@llm_tool`)
 
-        Any widget or page method can be exposed to agents as a tool that controls the UI, by decorating it with `@llm_tool` from `utils.helpers`:
+        Any widget or page method can be exposed to agents as a tool that controls the UI, by decorating it with `@llm_tool` from `utils.helpers`, bare or with arguments:
 
         ```python
         @llm_tool(
@@ -89,19 +93,24 @@ config:
         - `name`: tool name, defaults to the method name. It is prefixed with the snake-cased defining class, e.g. `config_db_tree_add`.
         - `description`: defaults to the method docstring.
         - `params`: maps exposed parameter names to descriptions. When omitted, every signature parameter is exposed. `params={}` exposes none.
-        - `confirm=True`: the user must approve each call before it runs (honoured by Claude Code agents).
-        - Annotations `str`, `int`, `float` and `bool` map to JSON schema types, anything else is a string. Parameters without a default are required.
+        - `confirm=True`: the user must approve each call before it runs, in every agent type (LLM, Claude Code and ACP agents).
+        - `display`: for manager tools, `display(manager, kind, **args)` returns the markdown the call's bubble shows instead of its arguments (see `BaseManager.delete_item`).
+        - Annotations `str`, `int`, `float` and `bool` map to JSON schema types; anything else, including `Optional[int]`, is a string. Parameters without a default are required.
         - The return value is sent back to the agent as the tool output (`None` -> `Done`). Raise an exception to return an error.
 
-        Tools are discovered automatically from every loaded class, listed on the Tools page under the `Application/<module>` folder, and selected in an agent's tool list like workflow tools (selecting a folder selects all tools in it).
+        Tools are discovered automatically from the classes, nested ones included, of every imported module under `core`, `gui`, `plugins` and `utils`. Each is listed once, under the class that defines it, on the Tools page in the `Application/<module>` folder (e.g. `Application/config_db_tree`), and selected in an agent's tool list like workflow tools. Selecting a folder selects every tool in it, including ones added later.
 
         **Widget references**
 
         Because a widget class can be on screen many times, a non-root tool takes an extra required `widget` argument, e.g. `w3`. The agent gets these references from `view_ui`, which walks the visible UI with `get_agent_visualisation(refs)` and prints a `Tools [wN]:` block for each widget that has tools. A call fails if the referenced widget is no longer in view, so the agent calls `view_ui` again.
 
-        - Mark a class with `_ap_llm_tool_root = True` to make the tools it defines unprefixed and called without a `widget` argument. `MainPages` does this for `view_ui` and `restart_app`. Inherited tools are unaffected, so `switch_page` (from `ConfigPages`) is still `config_pages_switch_page` and takes a `widget`.
+        - Mark a class with `_ap_llm_tool_root = True` to make the tools it defines unprefixed and called without a `widget` argument. `MainPages` does this for `view_ui`, `restart_app`, `read_console`, `dump_stacks` and `reload_modules`. Inherited tools are unaffected, so `switch_page` (defined on `ConfigCollection`) is still `config_collection_switch_page` and takes a `widget`.
         - Override `agent_visualisation()` to describe a widget's state to the agent (see `VideoStudio`). Override `get_agent_visualisation(refs)` to control which children are walked (see `FileTree`).
-        - A tool taking a `refs` parameter receives the caller's reference list, cleared, to number widgets itself (only `view_ui` needs this).
+        - The caller fills in these parameters when a tool has them: `refs` (its reference list, cleared, to number widgets itself; only `view_ui` needs this), `caller_context_id` (its chat) and `caller_member`. They aren't hidden from the schema, so list the other parameters in `params`.
+
+        **Manager tools**
+
+        `@llm_tool` methods of a manager loaded on the system are root tools named after it, e.g. `blocks_list`, listed under `Application/managers/<manager>`. Every manager with a `table_name` gets the generic tools `list`, `get`, `add`, `update` and `delete` (which needs confirming) from `BaseManager`, unless it sets `llm_crud = False` like `ModuleManager`. Managers add their own too, e.g. `tasks_run` and `telephony_call`. A ConfigDBTree whose manager isn't loaded on the system offers the generic tools itself, as `config_db_tree_list` and so on.
 
         **All widget modules:** {{ system.modules.type_controllers['widgets'] | map('capitalize') | join(', ') }}
       _format_block_keys:

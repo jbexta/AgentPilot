@@ -1,0 +1,5 @@
+[plugin]
+name = "voice_training"
+version = "0.1.0"
+description = "Fine-tune F5-TTS voices from links, training locally or on a GPU server over SSH."
+requires = ["workflows", "projects"]

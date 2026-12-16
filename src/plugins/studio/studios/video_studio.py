@@ -1,28 +1,33 @@
-from functools import partial
+import asyncio
+import hashlib
 import json
+import math
 import os
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
+from functools import partial
 from typing import Any, Dict, List
+
+import numpy as np
 from PIL import Image
 from moviepy import VideoFileClip, AudioFileClip
 
-
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QHBoxLayout, QMenu, QSlider, QVBoxLayout, QWidget, QSplitter, QLabel,
+    QApplication, QInputDialog, QProgressDialog, QComboBox, QHBoxLayout, QSlider, QVBoxLayout, QWidget, QSplitter, QLabel,
     QPushButton, QGraphicsView, QGraphicsScene, QGraphicsRectItem,
     QDoubleSpinBox, QFileDialog, QMessageBox, QGraphicsItem, QGraphicsLineItem,
-    QGraphicsItemGroup, QGraphicsObject, QGraphicsPixmapItem, QDialog, QProgressBar, QTabWidget,
+    QGraphicsItemGroup, QGraphicsPixmapItem, QDialog, QProgressBar, QTabWidget,
     QTreeWidget, QTreeWidgetItem, QAbstractItemView,
     QListWidget, QListWidgetItem, QPlainTextEdit
 )
 from PySide6.QtCore import (
-    QRectF, Qt, Signal, QUrl, QPointF, Slot, QTimer, QObject, QMimeData, QSize
+    QRectF, Qt, Signal, QUrl, QPointF, Slot, QTimer, QObject, QMimeData, QSize, QThread
 )
 from PySide6.QtGui import (
-    QColor, QCursor, QIcon, QImage, QKeySequence, QPen, QBrush, QPixmap, QPainter,
+    QColor, QIcon, QImage, QKeySequence, QPen, QBrush, QPixmap, QPainter,
     QPainterPath, QLinearGradient, QDrag
 )
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
@@ -41,17 +46,75 @@ from gui.widgets.collections_widget import CollectionsWidget
 from utils.helpers import set_module_type, block_signals, display_message_box, get_text
 from utils.media import get_media_type_from_ext, get_ffmpeg_exe, get_media_icon_path, ALL_MEDIA_EXTS, AUDIO_EXTS, IMAGE_EXTS, VIDEO_EXTS
 
-from PySide6.QtGui import QPixmap
-
-from PySide6.QtCore import QThread, Signal, QObject
-import asyncio
-import hashlib
-import tempfile
-import numpy as np
-from moviepy import VideoFileClip
-
 
 STUDIO_CLIPS_MIME_PREFIX = 'STUDIO_CLIPS:'
+RECENT_FILES_FIELD = 'video_studio_recent_files'
+TRACK_HEIGHT = 60  # height of a timeline track row, in scene units
+CLIP_HEIGHT = 50
+
+DIALOG_FLAGS = (
+    Qt.Window
+    | Qt.WindowTitleHint
+    | Qt.WindowSystemMenuHint
+    | Qt.WindowCloseButtonHint
+    | Qt.WindowStaysOnTopHint
+)
+
+
+def confirm(title: str, text: str) -> bool:
+    """Ask a yes/no question, returning whether the user answered yes."""
+    reply = display_message_box(
+        icon=QMessageBox.Question,
+        title=title,
+        text=text,
+        buttons=QMessageBox.Yes | QMessageBox.No,
+    )
+    return reply == QMessageBox.Yes
+
+
+def button_row(*buttons) -> QWidget:
+    """Right-aligned row of dialog buttons, from (text, slot) pairs."""
+    row = QWidget()
+    layout = QHBoxLayout(row)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.addStretch()
+    for text, slot in buttons:
+        btn = QPushButton(text)
+        btn.clicked.connect(slot)
+        layout.addWidget(btn)
+    return row
+
+
+def icon_bar(parent, buttons) -> CHBoxLayout:
+    """Left-aligned row of small icon buttons, from (icon_path, tooltip, slot) tuples."""
+    bar = CHBoxLayout()
+    for icon_path, tooltip, slot in buttons:
+        btn = IconButton(parent=parent, icon_path=icon_path, size=18)
+        btn.setToolTip(tooltip)
+        btn.clicked.connect(slot)
+        bar.addWidget(btn)
+    bar.addStretch(1)
+    return bar
+
+
+def format_timecode(frame: int, fps: float) -> str:
+    """Format a frame as 'HH:MM:SS.CC (F###)'."""
+    t = frame / fps
+    return f"{int(t // 3600):02d}:{int(t % 3600 // 60):02d}:{int(t % 60):02d}.{int(t % 1 * 100):02d} (F{frame})"
+
+
+def load_image_frame(filepath: str):
+    """Load an image file as an RGB numpy array, or None if unreadable."""
+    img = QImage(filepath)
+    if img.isNull():
+        return None
+    img = img.convertToFormat(QImage.Format_RGB888)
+    # Rows are padded to a 4-byte boundary, so stride by
+    # bytesPerLine and trim the padding.
+    return np.frombuffer(img.bits(), dtype=np.uint8).reshape(
+        img.height(), img.bytesPerLine()
+    )[:, :img.width() * 3].reshape(img.height(), img.width(), 3).copy()
+
 
 # Module-level lazy-init semaphore for limiting concurrent ffmpeg thumbnail extractions
 _thumbnail_semaphore = None
@@ -129,17 +192,10 @@ class MediaCollectionPanel(QWidget):
         # --- Left: items (one directory per item) ---
         items_container = QWidget()
         items_layout = CVBoxLayout(items_container)
-        items_bar = CHBoxLayout()
-        self.btn_add_item = IconButton(parent=self, icon_path=':/resources/icon-new.png', size=18)
-        self.btn_del_item = IconButton(parent=self, icon_path=':/resources/icon-minus.png', size=18)
-        self.btn_add_item.setToolTip(f'Add {category[:-1]}')
-        self.btn_del_item.setToolTip(f'Delete {category[:-1]}')
-        self.btn_add_item.clicked.connect(self.add_item)
-        self.btn_del_item.clicked.connect(self.delete_item)
-        items_bar.addWidget(self.btn_add_item)
-        items_bar.addWidget(self.btn_del_item)
-        items_bar.addStretch(1)
-        items_layout.addLayout(items_bar)
+        items_layout.addLayout(icon_bar(self, [
+            (':/resources/icon-new.png', f'Add {category[:-1]}', self.add_item),
+            (':/resources/icon-minus.png', f'Delete {category[:-1]}', self.delete_item),
+        ]))
         self.items_tree = QTreeWidget()
         self.items_tree.setHeaderHidden(True)
         self.items_tree.itemSelectionChanged.connect(self.load_files)
@@ -150,17 +206,10 @@ class MediaCollectionPanel(QWidget):
         # --- Right: labeled files of the selected item ---
         files_container = QWidget()
         files_layout = CVBoxLayout(files_container)
-        files_bar = CHBoxLayout()
-        self.btn_add_file = IconButton(parent=self, icon_path=':/resources/icon-new.png', size=18)
-        self.btn_del_file = IconButton(parent=self, icon_path=':/resources/icon-minus.png', size=18)
-        self.btn_add_file.setToolTip('Add file')
-        self.btn_del_file.setToolTip('Remove file')
-        self.btn_add_file.clicked.connect(self.add_file)
-        self.btn_del_file.clicked.connect(self.delete_file)
-        files_bar.addWidget(self.btn_add_file)
-        files_bar.addWidget(self.btn_del_file)
-        files_bar.addStretch(1)
-        files_layout.addLayout(files_bar)
+        files_layout.addLayout(icon_bar(self, [
+            (':/resources/icon-new.png', 'Add file', self.add_file),
+            (':/resources/icon-minus.png', 'Remove file', self.delete_file),
+        ]))
         self.files_tree = _FileDragTree()
         self.files_tree.setHeaderHidden(True)
         self.files_tree.setDragEnabled(True)
@@ -270,15 +319,7 @@ class MediaCollectionPanel(QWidget):
 
     def delete_item(self):
         item = self.items_tree.currentItem()
-        if item is None:
-            return
-        reply = display_message_box(
-            icon=QMessageBox.Question,
-            title='Delete',
-            text=f"Delete '{item.text(0)}' and everything inside it?",
-            buttons=QMessageBox.Yes | QMessageBox.No,
-        )
-        if reply != QMessageBox.Yes:
+        if item is None or not confirm('Delete', f"Delete '{item.text(0)}' and everything inside it?"):
             return
         shutil.rmtree(item.data(0, Qt.UserRole), ignore_errors=True)
         self.load_items()
@@ -327,15 +368,7 @@ class MediaCollectionPanel(QWidget):
 
     def delete_file(self):
         item = self.files_tree.currentItem()
-        if item is None:
-            return
-        reply = display_message_box(
-            icon=QMessageBox.Question,
-            title='Remove File',
-            text=f"Remove '{item.text(0)}'?",
-            buttons=QMessageBox.Yes | QMessageBox.No,
-        )
-        if reply != QMessageBox.Yes:
+        if item is None or not confirm('Remove File', f"Remove '{item.text(0)}'?"):
             return
         try:
             os.remove(item.data(0, Qt.UserRole))
@@ -360,14 +393,11 @@ class MediaCollectionPanel(QWidget):
         os.rename(old_path, new_path)
         QTimer.singleShot(0, lambda: self._reload_files(new_label))
 
-    def _reload_files(self, select_label=None):
+    def _reload_files(self, select_label):
         self.load_files()
-        if select_label:
-            for i in range(self.files_tree.topLevelItemCount()):
-                fit = self.files_tree.topLevelItem(i)
-                if fit.text(0) == select_label:
-                    self.files_tree.setCurrentItem(fit)
-                    break
+        matches = self.files_tree.findItems(select_label, Qt.MatchExactly)
+        if matches:
+            self.files_tree.setCurrentItem(matches[0])
 
 
 class StoryboardPanel(QWidget):
@@ -399,21 +429,11 @@ class StoryboardPanel(QWidget):
         # --- Left: toolbar + thumbnail grid ---
         grid_container = QWidget()
         grid_layout = CVBoxLayout(grid_container)
-        bar = CHBoxLayout()
-        self.btn_add = IconButton(parent=self, icon_path=':/resources/icon-new.png', size=18)
-        self.btn_del = IconButton(parent=self, icon_path=':/resources/icon-minus.png', size=18)
-        self.btn_dup = IconButton(parent=self, icon_path=':/resources/icon-copy.png', size=18)
-        self.btn_add.setToolTip('Add panel')
-        self.btn_del.setToolTip('Delete panel')
-        self.btn_dup.setToolTip('Duplicate panel')
-        self.btn_add.clicked.connect(self.add_panel)
-        self.btn_del.clicked.connect(self.delete_panel)
-        self.btn_dup.clicked.connect(self.duplicate_panel)
-        bar.addWidget(self.btn_add)
-        bar.addWidget(self.btn_del)
-        bar.addWidget(self.btn_dup)
-        bar.addStretch(1)
-        grid_layout.addLayout(bar)
+        grid_layout.addLayout(icon_bar(self, [
+            (':/resources/icon-new.png', 'Add panel', self.add_panel),
+            (':/resources/icon-minus.png', 'Delete panel', self.delete_panel),
+            (':/resources/icon-copy.png', 'Duplicate panel', self.duplicate_panel),
+        ]))
 
         self.grid = QListWidget()
         self.grid.setViewMode(QListWidget.IconMode)
@@ -567,11 +587,17 @@ class StoryboardPanel(QWidget):
         item = self.grid.currentItem()
         return item.data(self._ROLE) if item else None
 
-    def _write_current(self, panel):
+    def _update_current(self, **changes):
+        """Apply changes to the selected panel and persist, returning the panel (or None)."""
         item = self.grid.currentItem()
-        if item:
-            item.setData(self._ROLE, dict(panel))
-            self._refresh_item(item, panel)
+        if item is None:
+            return None
+        panel = item.data(self._ROLE)
+        panel.update(changes)
+        item.setData(self._ROLE, dict(panel))
+        self._refresh_item(item, panel)
+        self.persist()
+        return panel
 
     def _clear_editor(self):
         with block_signals(self.scene_combo, self.image_combo, self.description_edit):
@@ -606,31 +632,16 @@ class StoryboardPanel(QWidget):
         self.image_combo.setCurrentIndex(idx if idx >= 0 else 0)
 
     def on_scene_changed(self, _index):
-        panel = self._current_panel()
-        if panel is None:
-            return
-        panel['scene'] = self.scene_combo.currentData() or ''
-        panel['image'] = ''  # reset image when scene changes
-        with block_signals(self.image_combo):
-            self._populate_image_combo(panel['scene'], '')
-        self._write_current(panel)
-        self.persist()
+        scene = self.scene_combo.currentData() or ''
+        if self._update_current(scene=scene, image=''):  # reset image when scene changes
+            with block_signals(self.image_combo):
+                self._populate_image_combo(scene, '')
 
     def on_image_changed(self, _index):
-        panel = self._current_panel()
-        if panel is None:
-            return
-        panel['image'] = self.image_combo.currentData() or ''
-        self._write_current(panel)
-        self.persist()
+        self._update_current(image=self.image_combo.currentData() or '')
 
     def on_description_changed(self):
-        panel = self._current_panel()
-        if panel is None:
-            return
-        panel['description'] = self.description_edit.toPlainText()
-        self._write_current(panel)
-        self.persist()
+        self._update_current(description=self.description_edit.toPlainText())
 
     # ---------- panel operations ----------
     def add_panel(self):
@@ -673,17 +684,12 @@ class StoryboardPanel(QWidget):
             QMessageBox.warning(self, 'Error', 'A scene with that name already exists.')
             return
         os.makedirs(scene_dir)
-        ext = os.path.splitext(src)[1].lower()
-        label = os.path.splitext(os.path.basename(src))[0]
-        dest_name = f'{label}{ext}'
+        stem, ext = os.path.splitext(os.path.basename(src))
+        dest_name = f'{stem}{ext.lower()}'
         shutil.copy2(src, os.path.join(scene_dir, dest_name))
 
-        panel = self._current_panel()
-        panel['scene'] = name
-        panel['image'] = dest_name
-        self._write_current(panel)
+        self._update_current(scene=name, image=dest_name)
         self.on_panel_selected(self.grid.currentItem())  # refresh combos
-        self.persist()
 
 
 @set_module_type('Studios')
@@ -767,57 +773,120 @@ class VideoStudio(ConfigWidget):
         self.set_fullscreen(self.full_screen)
         self.timeline.scene.selectionChanged.connect(self.on_selection_changed)
 
+        self.camera_check = QTimer(self)
+        self.camera_check.timeout.connect(self.refresh_cameras)
         self.load_config({})
-    
+
+    def choose_camera(self):
+        from plugins.studio.utils.scene3d import read_scene
+        path = QFileDialog.getOpenFileName(self, 'Link camera', '', '3D Studio (*.ap3d)')[0]
+        if not path:
+            return
+        try:
+            data = read_scene(path)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, 'Link camera', str(exc))
+            return
+        cameras = {f"{o['name']}  ({o['id'][:8]})": o['id']
+                   for o in data['objects'] if o['kind'] == 'Camera'}
+        label, ok = QInputDialog.getItem(self, 'Link camera', 'Camera', list(cameras), 0, False)
+        if ok:
+            self.insert_camera(path, cameras[label])
+
+    def insert_camera(self, path, camera):
+        timeline = self.timeline
+        start = timeline.get_playhead_frame()
+        self.preview_panel.stop_playback()
+        for track in range(len(timeline.tracks)):
+            if not any(c.track_index == track and c.start_frame + c.frame_count > start
+                       for c in timeline.clips.values()):
+                break
+        else:
+            track = len(timeline.tracks)
+            self.track_control_panel.on_add_track()
+        clip = timeline.add_clip({'_TYPE': '3d_camera', 'browse.path': path, 'camera_id': camera},
+                                 start_frame=start, track_index=track)
+        timeline.scene.clearSelection()
+        clip.setSelected(True)
+        timeline.update_scene_rect()
+        self.preview_panel.request_frame(start)
+        self.update_config()
+
+    def preview_size(self):
+        w, h = self.project_width, self.project_height
+        ratio = min(1, 800 / max(w, h))
+        return max(1, round(w * ratio)), max(1, round(h * ratio))
+
+    def build_camera_proxy(self):
+        from plugins.studio.utils.camera_source import CameraSource, Proxy, revision
+        for clip in self.timeline.selected_clips():
+            if clip.member_type != '3d_camera' or clip.camera_error:
+                continue
+            self.preview_panel.stop_playback()
+            progress = QProgressDialog('Rendering camera preview…', 'Cancel', 0, 0, self)
+            progress.setWindowModality(Qt.WindowModal)
+            progress.setMinimumDuration(0)
+            version = clip.version
+            try:
+                proxy = Proxy()
+                source = CameraSource(clip.filepath)
+                size = self.preview_size()
+                if proxy.build(source, clip.member_config['camera_id'], *size, progress):
+                    if version == revision(clip.filepath):
+                        clip.proxy = proxy
+                        clip.proxy_size = size
+            except (OSError, ValueError) as exc:
+                QMessageBox.warning(self, 'Camera proxy', str(exc))
+            finally:
+                progress.close()
+                progress.deleteLater()
+
+    def refresh_cameras(self):
+        from plugins.studio.utils.camera_source import revision
+        if not self.isVisible():
+            return
+        linked = [c for c in self.timeline.clips.values() if c.member_type == '3d_camera']
+        if not linked:
+            self.camera_check.stop()
+            return
+        changed = False
+        versions = {path: revision(path) for path in {c.filepath for c in linked}}
+        for clip in linked:
+            if versions[clip.filepath] != clip.version:
+                clip.set_source_filepath(clip.filepath)
+                changed = True
+        if changed:
+            self.timeline.update_scene_rect()
+            self.preview_panel.request_frame(self.timeline.get_playhead_frame())
+
     def load_config(self, json_config=None):
         if json_config is None:
             json_config = self.config
 
-        default_tracks = [
-            {
-                'name': 'Track 1',
-            },
-            {
-                'name': 'Track 2',
-            },
-        ]
-        self.timeline.tracks = json_config.get('tracks', default_tracks)
+        self.timeline.tracks = json_config.get('tracks', [{'name': 'Track 1'}, {'name': 'Track 2'}])
 
         self.project_width = json_config.get('project_width', 1920)
         self.project_height = json_config.get('project_height', 1080)
         self.project_fps = json_config.get('project_fps', 30)
 
-        # Load clips (deserialize from dict to MediaMember objects)
-        clips_data = json_config.get('clips', {})
         self.timeline.clips = {}
-        for clip_id, clip_dict in clips_data.items():
-            # Handle both old format (MediaMember objects) and new format (dicts)
-            if isinstance(clip_dict, dict):
-                member_config = clip_dict.get('member_config', {})
-                start_frame = clip_dict.get('start_frame', 0)
-                track_index = clip_dict.get('track_index', 0)
+        for clip_id, clip_dict in json_config.get('clips', {}).items():
+            self.timeline.add_clip(
+                member_id=clip_id,
+                member_config=clip_dict.get('member_config', {}),
+                start_frame=clip_dict.get('start_frame', 0),
+                in_frame=clip_dict.get('in_frame', 0),
+                out_frame=clip_dict.get('out_frame', 150),
+                track_index=clip_dict.get('track_index', 0),
+                is_locked=clip_dict.get('is_locked', False),
+                is_disabled=clip_dict.get('is_disabled', False),
+            )
+            # self._register_clip_member(clip_id, member_config)
 
-                member = self.timeline.MediaMember(
-                    timeline_view=self.timeline,
-                    member_id=clip_id,
-                    member_config=member_config,
-                    start_frame=start_frame,
-                    in_frame=clip_dict.get('in_frame', 0),
-                    out_frame=clip_dict.get('out_frame', 150),
-                    track_index=track_index,
-                )
-
-                member.is_locked = clip_dict.get('is_locked', False)
-                member.is_disabled = clip_dict.get('is_disabled', False)
-                self.timeline.scene.addItem(member)
-                self.timeline.clips[clip_id] = member
-                # self._register_clip_member(clip_id, member_config)
-
-        if hasattr(self, 'preview_panel'):
-            self.preview_panel.update_dimensions()
-
-        if hasattr(self, 'storyboard_panel'):
-            self.storyboard_panel.load_panels(json_config.get('storyboard', []))
+        self.preview_panel.update_dimensions()
+        if any(c.member_type == '3d_camera' for c in self.timeline.clips.values()):
+            self.preview_panel.request_frame(self.timeline.get_playhead_frame())
+        self.storyboard_panel.load_panels(json_config.get('storyboard', []))
 
     def load(self):
         # self.load_clips()
@@ -839,24 +908,17 @@ class VideoStudio(ConfigWidget):
         self.track_control_panel.load()
 
         # Update scene rect and playhead height
-        timeline_height = len(self.timeline.tracks) * 60
+        timeline_height = len(self.timeline.tracks) * TRACK_HEIGHT
         self.timeline.update_scene_rect()
-        if self.timeline.playhead_item:
-            self.timeline.playhead_item.setLine(0, 0, 0, timeline_height)
-        if self.timeline.loop_start_flag is not None:
-            self.timeline.loop_start_flag.update_height(timeline_height)
-        if self.timeline.loop_end_flag is not None:
-            self.timeline.loop_end_flag.update_height(timeline_height)
+        self.timeline.playhead_item.setLine(0, 0, 0, timeline_height)
+        for flag in (self.timeline.loop_start_flag, self.timeline.loop_end_flag):
+            if flag is not None:
+                flag.update_height(timeline_height)
 
     def get_config(self):
-        # Serialize clips with frame-based values
-        clips_data = {
-            clip_id: clip.to_dict()
-            for clip_id, clip in self.timeline.clips.items()
-        }
         return {
             'tracks': self.track_control_panel.get_config(),
-            'clips': clips_data,
+            'clips': {clip_id: clip.to_dict() for clip_id, clip in self.timeline.clips.items()},
             'project_width': self.project_width,
             'project_height': self.project_height,
             'project_fps': float(self.project_fps),
@@ -949,9 +1011,8 @@ class VideoStudio(ConfigWidget):
     def on_selection_changed(self):
         selected_objects = self.timeline.scene.selectedItems()
 
-        if len(selected_objects) == 1:
-            clip = selected_objects[0]
-            self.member_config_widget.display_member(member=clip)
+        if len(selected_objects) == 1 and getattr(selected_objects[0], 'member_type', None) != '3d_camera':
+            self.member_config_widget.display_member(member=selected_objects[0])
             self.left_panel_tabs.sections['Properties'].show()
             if hasattr(self.member_config_widget.config_widget, 'reposition_view'):
                 self.member_config_widget.config_widget.reposition_view()
@@ -989,6 +1050,10 @@ class VideoStudio(ConfigWidget):
                             'text': 'Open',
                             'shortcut': QKeySequence.Open,
                             'target': parent.open_file,
+                        },
+                        {
+                            'text': 'Link 3D Camera…',
+                            'target': parent.choose_camera,
                         },
                         {
                             'text': 'Open Recent',
@@ -1029,6 +1094,10 @@ class VideoStudio(ConfigWidget):
                     'text': 'View',
                     'submenu': [
                         {
+                            'text': 'Build Selected Camera Proxy',
+                            'target': parent.build_camera_proxy,
+                        },
+                        {
                             'text': 'Zoom In',
                             'shortcut': QKeySequence.ZoomIn,
                             'target': parent.timeline.zoom_in,
@@ -1065,7 +1134,6 @@ class VideoStudio(ConfigWidget):
                     'text': 'Paste',
                     'icon_path': ':/resources/icon-paste.png',
                     'target': parent.paste_clips,
-                    'enabled': lambda: self.has_copied_items(),
                 },
                 {
                     'text': 'Delete',
@@ -1089,13 +1157,13 @@ class VideoStudio(ConfigWidget):
                 {
                     'text': 'Lock',
                     'icon_path': ':/resources/icon-pin-on.png',
-                    'target': self.toggle_lock,
+                    'target': partial(self.toggle_flag, 'is_locked'),
                     'enabled': lambda: self.has_selected_clips(),
                 },
                 {
                     'text': 'Disable',
                     'icon_path': ':/resources/icon-minus.png',
-                    'target': self.toggle_disable,
+                    'target': partial(self.toggle_flag, 'is_disabled'),
                     'enabled': lambda: self.has_selected_clips(),
                 },
                 {
@@ -1110,7 +1178,7 @@ class VideoStudio(ConfigWidget):
                 {
                     'text': 'Volume',
                     'icon_path': ':/resources/icon-volume.png',
-                    'visibility_predicate': lambda: self.selected_clip_type() == 'video' or self.selected_clip_type() == 'audio',
+                    'visibility_predicate': lambda: self.selected_clip_type() in ('video', 'audio'),
                     'submenu': [
                         {
                             'text': 'Volume',
@@ -1160,34 +1228,25 @@ class VideoStudio(ConfigWidget):
             layout = QHBoxLayout(container)
             layout.setContentsMargins(8, 4, 8, 4)
 
+            selected = self.parent.timeline.selected_clips()
             slider = QSlider(Qt.Horizontal)
-            slider.setMinimum(0)
-            slider.setMaximum(200)
+            slider.setRange(0, 200)
             slider.setFixedWidth(100)
-
-            # Get current volume from selected clip
-            selected_items = self.parent.timeline.scene.selectedItems()
-            if selected_items:
-                clip = selected_items[0]
-                current_volume = clip.member_config.get('volume', 100)
-                slider.setValue(current_volume)
-            else:
-                slider.setValue(100)
+            slider.setValue(selected[0].member_config.get('volume', 100) if selected else 100)
 
             value_label = QLabel(f'{slider.value()}%')
             value_label.setFixedWidth(50)
 
             def on_volume_changed(value):
-                mouse_pressed = slider.isSliderDown()
-                if mouse_pressed and (value == 99 or value == 101):
+                # Snap to 100% while dragging
+                if slider.isSliderDown() and value in (99, 101):
                     slider.setValue(100)
                     return
                 value_label.setText(f'{value}%')
-                selected_items = self.parent.timeline.scene.selectedItems()
-                if selected_items:
-                    clip = selected_items[0]
-                    clip.member_config['volume'] = value
-                    clip.update()  # Trigger repaint to show volume indicator
+                selected = self.parent.timeline.selected_clips()
+                if selected:
+                    selected[0].member_config['volume'] = value
+                    selected[0].update()  # Trigger repaint to show volume indicator
 
             slider.valueChanged.connect(on_volume_changed)
             slider.sliderReleased.connect(self.parent.update_config)  # Save when user finishes adjusting
@@ -1197,203 +1256,106 @@ class VideoStudio(ConfigWidget):
 
             return container
 
-        @property
-        def video_menu(self):
-            return [
+        def _media_menu(self, clip_type, effects_submenu, extract_submenu=None):
+            """Menu items for a selected clip of the given type."""
+            menu = [
                 {
                     'text': 'Operations',
                     'tooltip': 'AI-powered operations',
                     'icon_path': ':/resources/icon-wand.png',
-                    'submenu': lambda: self.clip_operations_menu('video'),
+                    'submenu': lambda: self.clip_operations_menu(clip_type),
                 },
                 {
                     'text': 'Effects',
-                    'tooltip': 'Apply effects to video',
+                    'tooltip': f'Apply effects to {clip_type}',
                     'icon_path': ':/resources/icon-effects.png',
-                    'submenu': [
-                        {
-                            'text': 'Video',
-                            'tooltip': 'Apply effects to video',
-                            'submenu': lambda: self.clip_effects_menu('image'),
-                        },
-                        {
-                            'text': 'Audio',
-                            'tooltip': 'Apply effects to audio',
-                            'submenu': lambda: self.clip_effects_menu('audio'),
-                        },
-                    ]
-                },
-                {
-                    'text': 'Extract',
-                    'submenu': [
-                        {
-                            'text': 'Audio Track',
-                            'tooltip': 'Extract audio track from video',
-                            'target': self.parent.separate_audio_track,
-                        },
-                        {
-                            'text': 'Frame',
-                            'tooltip': 'Extract frame from video',
-                            'submenu': [
-                                {
-                                    'text': 'Current Frame',
-                                    'tooltip': 'Extract current frame from video',
-                                    'target': partial(self.parent.extract_frame, 'current'),
-                                },
-                                {
-                                    'text': 'First Frame',
-                                    'tooltip': 'Extract first frame from video',
-                                    'target': partial(self.parent.extract_frame, 'first'),
-                                },
-                                {
-                                    'text': 'Last Frame',
-                                    'tooltip': 'Extract last frame from video',
-                                    'target': partial(self.parent.extract_frame, 'last'),
-                                },
-                            ]
-                        },
-                        {
-                            'text': 'Transitions',
-                            'target': self.parent.split_at_transitions,
-                            'tooltip': 'Split at shot transitions',
-                        },
-                    ]
-                },
-                {
-                    'text': 'Add to Collection',
-                    'icon_path': ':/resources/icon-folder.png',
-                    'submenu': lambda: self.collection_folders_menu(),
+                    'submenu': effects_submenu,
                 },
             ]
+            if extract_submenu:
+                menu.append({'text': 'Extract', 'submenu': extract_submenu})
+            menu.append({
+                'text': 'Add to Collection',
+                'icon_path': ':/resources/icon-folder.png',
+                'submenu': self.collection_folders_menu,
+            })
+            return menu
+
+        @property
+        def video_menu(self):
+            studio = self.parent
+            return self._media_menu(
+                'video',
+                effects_submenu=[
+                    {'text': 'Video', 'tooltip': 'Apply effects to video', 'submenu': lambda: self.clip_effects_menu('image')},
+                    {'text': 'Audio', 'tooltip': 'Apply effects to audio', 'submenu': lambda: self.clip_effects_menu('audio')},
+                ],
+                extract_submenu=[
+                    {'text': 'Audio Track', 'tooltip': 'Extract audio track from video', 'target': studio.separate_audio_track},
+                    {
+                        'text': 'Frame',
+                        'tooltip': 'Extract frame from video',
+                        'submenu': [
+                            {'text': 'Current Frame', 'tooltip': 'Extract current frame from video', 'target': partial(studio.extract_frame, 'current')},
+                            {'text': 'First Frame', 'tooltip': 'Extract first frame from video', 'target': partial(studio.extract_frame, 'first')},
+                            {'text': 'Last Frame', 'tooltip': 'Extract last frame from video', 'target': partial(studio.extract_frame, 'last')},
+                        ]
+                    },
+                    {'text': 'Transitions', 'tooltip': 'Split at shot transitions', 'target': studio.split_at_transitions},
+                ],
+            )
 
         @property
         def audio_menu(self):
-            return [
-                {
-                    'text': 'Operations',
-                    'tooltip': 'AI-powered operations',
-                    'icon_path': ':/resources/icon-wand.png',
-                    'submenu': lambda: self.clip_operations_menu('audio'),
-                },
-                {
-                    'text': 'Effects',
-                    'tooltip': 'Apply effects to audio',
-                    'icon_path': ':/resources/icon-effects.png',
-                    'submenu': [
-                        {
-                            'flatmenu': lambda: self.clip_effects_menu('audio'),
-                            'prefix': 'audio_',
-                        },
-                    ],
-                },
-                {
-                    'text': 'Extract',
-                    'submenu': [
-                        {
-                            'text': 'Speech',
-                            'tooltip': 'Extract speech from audio',
-                        },
-                        {
-                            'text': 'Stems',
-                            'tooltip': 'Extract frame from video',
-                        },
-                    ]
-                },
-                {
-                    'text': 'Add to Collection',
-                    'icon_path': ':/resources/icon-folder.png',
-                    'submenu': lambda: self.collection_folders_menu(),
-                },
-            ]
-        
+            return self._media_menu(
+                'audio',
+                effects_submenu=[{'flatmenu': lambda: self.clip_effects_menu('audio'), 'prefix': 'audio_'}],
+                extract_submenu=[
+                    {'text': 'Speech', 'tooltip': 'Extract speech from audio'},
+                    {'text': 'Stems', 'tooltip': 'Extract stems from audio'},
+                ],
+            )
+
         @property
         def image_menu(self):
-            return [
-                {
-                    'text': 'Operations',
-                    'tooltip': 'AI-powered operations',
-                    'icon_path': ':/resources/icon-wand.png',
-                    'submenu': lambda: self.clip_operations_menu('image'),
-                },
-                {
-                    'text': 'Effects',
-                    'tooltip': 'Apply effects to image',
-                    'icon_path': ':/resources/icon-effects.png',
-                    'submenu': [
-                        {
-                            'flatmenu': lambda: self.clip_effects_menu('image'),
-                            'prefix': 'image_',
-                        },
-                    ],
-                },
-                {
-                    'text': 'Add to Collection',
-                    'icon_path': ':/resources/icon-folder.png',
-                    'submenu': lambda: self.collection_folders_menu(),
-                },
-            ]
-        
-        def clip_effects_menu(self, clip_type):
-            effects = system.manager.modules.get_modules_in_folder(
-                module_type=f'{clip_type}_effects',
-                fetch_keys=('name', 'class',)
+            return self._media_menu(
+                'image',
+                effects_submenu=[{'flatmenu': lambda: self.clip_effects_menu('image'), 'prefix': 'image_'}],
             )
-            menu_items = []
-            for name, effect_class in effects:
-                display_name = getattr(effect_class, 'display_name', name.replace('_', ' ').title())
-                tooltip = getattr(effect_class, 'description', '')
-                menu_items.append({
-                    'text': display_name,
-                    'tooltip': tooltip,
-                    'target': partial(self.apply_effect, effect_class),
-                })
-            return menu_items
 
-        def clip_operations_menu(self, clip_type):
-            """Build menu of AI operations for the given clip type."""
-            operations = system.manager.modules.get_modules_in_folder(
-                module_type=f'{clip_type}_operations',
+        def _module_menu(self, module_type, target):
+            """Menu items for each module of a type, calling target with the module class."""
+            modules = system.manager.modules.get_modules_in_folder(
+                module_type=module_type,
                 fetch_keys=('name', 'class',)
             )
             menu_items = []
-            for name, op_class in operations:
-                display_name = getattr(
-                    op_class, 'display_name',
-                    name.replace('_', ' ').title()
-                )
-                tooltip = getattr(op_class, 'description', '')
-                icon = getattr(op_class, 'icon_path', '')
+            for name, module_class in modules:
                 item = {
-                    'text': display_name,
-                    'tooltip': tooltip,
-                    'target': partial(self.run_operation, op_class),
+                    'text': getattr(module_class, 'display_name', name.replace('_', ' ').title()),
+                    'tooltip': getattr(module_class, 'description', ''),
+                    'target': partial(target, module_class),
                 }
-                if icon:
-                    item['icon_path'] = icon
+                if getattr(module_class, 'icon_path', ''):
+                    item['icon_path'] = module_class.icon_path
                 menu_items.append(item)
             return menu_items
 
+        def clip_effects_menu(self, clip_type):
+            return self._module_menu(f'{clip_type}_effects', self.apply_effect)
+
+        def clip_operations_menu(self, clip_type):
+            return self._module_menu(f'{clip_type}_operations', self.run_operation)
+
         def run_operation(self, operation_class):
             """Instantiate and run an operation on selected clips."""
-            selected = self.parent.timeline.scene.selectedItems()
-            clips = [
-                c for c in selected
-                if isinstance(c, self.parent.timeline.MediaMember)
-            ]
-            if not clips:
-                return
-            operation = operation_class(
-                studio=self.parent,
-                clips_to_modify=clips,
-            )
-            operation.run()
+            clips = self.parent.timeline.selected_clips()
+            if clips:
+                operation_class(studio=self.parent, clips_to_modify=clips).run()
 
         def apply_effect(self, effect_class):
             """Apply an effect to selected clips."""
-            selected_items = self.parent.timeline.scene.selectedItems()
-            if not selected_items:
-                return
-            for item in selected_items:
+            for item in self.parent.timeline.selected_clips():
                 if hasattr(item, 'apply_effect'):
                     item.apply_effect(effect_class)
 
@@ -1409,60 +1371,31 @@ class VideoStudio(ConfigWidget):
 
         def add_to_collection(self, collection_id):
             """Add selected clip to a collection."""
-            selected = self.parent.timeline.scene.selectedItems()
-            if not selected:
-                return
-            clip = selected[0]
-            if hasattr(clip, 'filepath') and clip.filepath:
+            selected = self.parent.timeline.selected_clips()
+            if selected and selected[0].filepath:
                 self.parent.collections_widget.add_media_item(
-                    clip.filepath, collection_id=collection_id)
+                    selected[0].filepath, collection_id=collection_id)
                 self.parent.collections_widget.load()
 
         def selected_clip_count(self):
-            return len(self.parent.timeline.scene.selectedItems())
-        
+            return len(self.parent.timeline.selected_clips())
+
         def has_selected_clips(self):
             return self.selected_clip_count() > 0
-        
-        def only_one_selected_clip(self):
-            return self.selected_clip_count() == 1
-        
+
         def selected_clip_type(self):
-            if not self.only_one_selected_clip():
-                return None
-            return self.parent.timeline.scene.selectedItems()[0].member_type
-            
-        def has_copied_items(self):
-            try:
-                clipboard = QApplication.clipboard()
-                copied_data = clipboard.text()
-                return copied_data.startswith(STUDIO_CLIPS_MIME_PREFIX)
+            selected = self.parent.timeline.selected_clips()
+            return selected[0].member_type if len(selected) == 1 else None
 
-            except Exception as e:
-                return False
-
-        def selected_clip_is_locked(self):
-            selected = self.parent.timeline.scene.selectedItems()
-            if len(selected) == 1:
-                return selected[0].is_locked
-            return False
-
-        def toggle_lock(self):
-            selected = self.parent.timeline.scene.selectedItems()
-            for clip in selected:
-                clip.is_locked = not clip.is_locked
+        def toggle_flag(self, attr):
+            """Toggle a boolean flag (is_locked / is_disabled) on the selected clips."""
+            for clip in self.parent.timeline.selected_clips():
+                setattr(clip, attr, not getattr(clip, attr))
                 clip.update()
             self.parent.update_config()
 
-        def toggle_disable(self):
-            selected = self.parent.timeline.scene.selectedItems()
-            for clip in selected:
-                clip.is_disabled = not clip.is_disabled
-                clip.update()
-            self.parent.update_config()
-
-        def create_new_member_menu(self, parent=None):
-            menu = QMenu('Add', parent)
+        def new_member_schema(self):
+            schema = [{'text': '3D Camera…', 'target': self.parent.choose_camera}]
 
             member_modules = system.manager.modules.get_modules_in_folder(
                 module_type='Members',
@@ -1473,23 +1406,21 @@ class VideoStudio(ConfigWidget):
                     continue
                 default_name = getattr(module_class, 'default_name', module_name.capitalize())
                 workflow_insert_mode = getattr(module_class, 'workflow_insert_mode', None)
-                icon_path = getattr(module_class, 'default_avatar', None)
-                if icon_path:
-                    icon = QIcon(colorize_pixmap(QPixmap(icon_path)))
                 if workflow_insert_mode == 'single':
-                    menu.addAction(icon, module_name.replace('_', ' ').title(), partial(
-                        self.parent.timeline.add_insertable_entity,
-                        {"_TYPE": module_name, "name": default_name}
-                    ))
+                    schema.append({
+                        'text': module_name.replace('_', ' ').title(),
+                        'icon_path': getattr(module_class, 'default_avatar', None),
+                        'target': partial(
+                            self.parent.timeline.add_insertable_entity,
+                            {"_TYPE": module_name, "name": default_name}
+                        ),
+                    })
                 # elif workflow_insert_mode == 'list':
                 #     menu.addAction(module_name.replace('_', ' ').title(), partial(self.choose_member, module_name))
-                else:
-                    continue
-            return menu
+            return schema
 
         def show_add_context_menu(self):
-            menu = self.create_new_member_menu()
-            menu.exec_(QCursor.pos())
+            self.show_popup_menu(schema=self.new_member_schema())
 
     def new_project(self):
         """Create new project."""
@@ -1511,14 +1442,14 @@ class VideoStudio(ConfigWidget):
         self.preview_panel.stop_playback()
 
         # Remove stale PreviewClipItems from the preview scene
-        for item in list(self.preview_panel.scene.items()):
-            if isinstance(item, PreviewClipItem):
-                self.preview_panel.scene.removeItem(item)
+        for item in self.preview_panel.preview_items():
+            self.preview_panel.scene.removeItem(item)
 
         # Remove timeline clips
         for clip in self.timeline.clips.values():
             self.timeline.scene.removeItem(clip)
         self.timeline.clips.clear()
+        self.preview_panel.seek_decode_worker.current_tasks.clear()
 
         # Clear storyboard panels
         self.storyboard_panel.load_panels([])
@@ -1601,166 +1532,61 @@ class VideoStudio(ConfigWidget):
         elif media_type is not None:
             # Create new project with single clip
             self.clear_project()
-
-            member_config = {
+            self.timeline.add_clip({
                 '_TYPE': media_type,
                 'name': os.path.basename(filepath),
                 'browse.path': filepath,
-            }
-
-            # Create and add clip directly
-            clip_id = self.timeline.next_available_member_id()
-            member = self.timeline.MediaMember(
-                timeline_view=self.timeline,
-                member_id=clip_id,
-                start_frame=0,
-                track_index=0,
-                member_config=member_config,
-            )
-            self.timeline.scene.addItem(member)
-            self.timeline.clips[clip_id] = member
-
-            playhead_frame = self.timeline.get_playhead_frame()
-            self.preview_panel.request_frame(max(0, playhead_frame))
-
-            # resize canvas
-            media_width, media_height = self.get_media_dimensions(filepath)
-            self.resize_canvas(media_width, media_height)
+            })
+            self.preview_panel.request_frame(self.timeline.get_playhead_frame())
+            self.resize_canvas(*self.get_media_dimensions(filepath))
 
     def get_media_dimensions(self, filepath: str):
         ext = os.path.splitext(filepath)[1].lower()
         if ext in VIDEO_EXTS:
-            # get video dimensions
-            video = VideoFileClip(filepath)
-            return video.size
-        elif ext in IMAGE_EXTS:
-            # get image dimensions
-            image = Image.open(filepath)
-            return image.width, image.height
+            with VideoFileClip(filepath) as video:
+                return video.size
+        if ext in IMAGE_EXTS:
+            with Image.open(filepath) as image:
+                return image.size
         return 0, 0
-    
+
     def _get_recent_files(self) -> List[str]:
         """Get recent files list from settings table."""
         value = sql.get_scalar(
-            "SELECT value FROM settings WHERE field = 'video_studio_recent_files'",
-            load_json=True
+            "SELECT value FROM settings WHERE field = ?", (RECENT_FILES_FIELD,), load_json=True
         )
-        if value is None:
-            return []
         return value if isinstance(value, list) else []
 
     def _add_to_recent_files(self, filepath: str):
-        """Add filepath to recent files list (max 10 items)."""
-        recent = self._get_recent_files()
-
-        # Remove duplicates and insert at front
-        if filepath in recent:
-            recent.remove(filepath)
-        recent.insert(0, filepath)
-
-        # Limit to 10 items
-        recent = recent[:10]
-
-        # Save to database
-        existing = sql.get_scalar(
-            "SELECT value FROM settings WHERE field = 'video_studio_recent_files'"
-        )
-        if existing is None:
-            sql.execute(
-                "INSERT INTO settings (field, value) VALUES ('video_studio_recent_files', ?)",
-                (json.dumps(recent),)
-            )
+        """Move filepath to the front of the recent files list (max 10 items)."""
+        recent = [filepath] + [f for f in self._get_recent_files() if f != filepath]
+        value = json.dumps(recent[:10])
+        if sql.get_scalar("SELECT 1 FROM settings WHERE field = ?", (RECENT_FILES_FIELD,)) is None:
+            sql.execute("INSERT INTO settings (field, value) VALUES (?, ?)", (RECENT_FILES_FIELD, value))
         else:
-            sql.execute(
-                "UPDATE settings SET value = ? WHERE field = 'video_studio_recent_files'",
-                (json.dumps(recent),)
-            )
+            sql.execute("UPDATE settings SET value = ? WHERE field = ?", (value, RECENT_FILES_FIELD))
 
     def _get_recent_menu_items(self) -> List[dict]:
         """Get recent files as menu items for dynamic submenu."""
         recent = self._get_recent_files()
         if not recent:
             return [{'text': '(No recent files)', 'enabled': False}]
-
-        items = []
-        for filepath in recent:
-            filename = os.path.basename(filepath)
-            items.append({
-                'text': filename,
-                'tooltip': filepath,
-                'target': partial(self._open_file_path, filepath),
-            })
-        return items
-
-    def cut_clip(self):
-        return
+        return [{
+            'text': os.path.basename(filepath),
+            'tooltip': filepath,
+            'target': partial(self._open_file_path, filepath),
+        } for filepath in recent]
 
     def split_clip(self):
         """Split all selected clips at the playhead position."""
-        selected_items = self.timeline.scene.selectedItems()
-        if not selected_items:
-            return
-
         playhead_frame = self.timeline.get_playhead_frame()
-        ppf = self.timeline.units_per_frame
-
-        for clip in selected_items:
-            if not isinstance(clip, self.timeline.MediaMember):
-                continue
-
-            # Check if playhead is within the clip's timeline span
-            clip_start = clip.start_frame
-            clip_end = clip.start_frame + clip.frame_count
-
-            if playhead_frame <= clip_start or playhead_frame >= clip_end:
-                # Playhead not within this clip, skip
-                continue
-
-            # Calculate the split point in media frames
-            frames_into_clip = playhead_frame - clip_start
-            split_media_frame = clip.in_frame + frames_into_clip
-
-            # Store original values before modifying
-            original_out_frame = clip.out_frame
-
-            # Modify the first clip: trim end to playhead
-            clip.out_frame = split_media_frame
-            clip.prepareGeometryChange()
-            clip.setRect(0, 0, clip.frame_count * ppf, 50)
-
-            # Create the second clip: starts at playhead
-            new_clip_id = self.timeline.next_available_member_id()
-            new_member_config = clip.member_config.copy()
-
-            new_clip = self.timeline.MediaMember(
-                timeline_view=self.timeline,
-                member_id=new_clip_id,
-                start_frame=playhead_frame,
-                track_index=clip.track_index,
-                member_config=new_member_config,
-            )
-
-            # Set the in/out points for the new clip
-            new_clip.in_frame = split_media_frame
-            new_clip.out_frame = original_out_frame
-
-            # Update the rect to match the new frame count
-            new_clip.prepareGeometryChange()
-            new_clip.setRect(0, 0, new_clip.frame_count * ppf, 50)
-            new_clip.setPos(playhead_frame * ppf, clip.track_index * 60)
-
-            # Add to scene and clips dict
-            self.timeline.scene.addItem(new_clip)
-            self.timeline.clips[new_clip_id] = new_clip
-
-        self.timeline.studio.save()
+        for clip in self.timeline.selected_clips():
+            self.timeline.split_clip_at(clip, playhead_frame)
+        self.save()
 
     def copy_clips(self):
         """Copy the selected clips to the clipboard."""
-        selected_clips = [
-            c for c in self.timeline.scene.selectedItems()
-            if isinstance(c, self.timeline.MediaMember)
-        ]
+        selected_clips = self.timeline.selected_clips()
         if not selected_clips:
             return
 
@@ -1798,10 +1624,7 @@ class VideoStudio(ConfigWidget):
 
     def set_clip_duration(self):
         """Open a dialog to set the duration / end time of the selected clips."""
-        selected_clips = [
-            c for c in self.timeline.scene.selectedItems()
-            if isinstance(c, self.timeline.MediaMember) and not c.is_locked
-        ]
+        selected_clips = [c for c in self.timeline.selected_clips() if not c.is_locked]
         if not selected_clips:
             return
 
@@ -1816,35 +1639,26 @@ class VideoStudio(ConfigWidget):
         self.timeline.update_scene_rect()
         self.save()
 
+    def _selected_video_clip(self):
+        """The first selected clip, if it is a video clip."""
+        selected = self.timeline.selected_clips()
+        if selected and selected[0].member_type == 'video':
+            return selected[0]
+        return None
+
     def separate_audio_track(self):
-        """Separate audio track from video."""
-        selected_items = self.timeline.scene.selectedItems()
-        if not selected_items:
+        """Separate audio track from video into a new audio clip on the track below."""
+        clip = self._selected_video_clip()
+        if not clip:
             return
-        clip_to_separate = selected_items[0]
-        if not isinstance(clip_to_separate, self.timeline.MediaMember):
-            return
-        if clip_to_separate.member_type != 'video':
-            return
-        
-        # copy the browse.path to a new Audio member
-        audio_member_id = self.timeline.next_available_member_id()
-        audio_member_config = {k: v for k, v in clip_to_separate.member_config.items()}
-        audio_member_config['_TYPE'] = 'audio'
-        audio_member = self.timeline.MediaMember(
-            timeline_view=self.timeline,
-            member_id=audio_member_id,
-            start_frame=clip_to_separate.start_frame,
-            track_index=clip_to_separate.track_index + 1,
-            member_config=audio_member_config,
+
+        self.timeline.add_clip(
+            {**clip.member_config, '_TYPE': 'audio'},
+            start_frame=clip.start_frame,
+            track_index=clip.track_index + 1,
         )
-
-        self.timeline.scene.addItem(audio_member)
-        self.timeline.clips[audio_member_id] = audio_member
-
-        # set volume of clip_to_separate to 0
-        clip_to_separate.member_config['volume'] = 0
-        clip_to_separate.update()
+        clip.member_config['volume'] = 0
+        clip.update()
 
     def extract_frame(self, mode='current'):
         """Extract a single frame from the selected video clip as a PNG image.
@@ -1854,39 +1668,28 @@ class VideoStudio(ConfigWidget):
         mode : str
             Which frame to extract: 'current', 'first', or 'last'.
         """
-        selected_items = self.timeline.scene.selectedItems()
-        if not selected_items:
-            return
-        clip = selected_items[0]
-        if not isinstance(clip, self.timeline.MediaMember):
-            return
-        if clip.member_type != 'video':
+        clip = self._selected_video_clip()
+        if not clip:
             return
 
         filepath = clip.member_config.get('browse.path', '')
         if not filepath or not os.path.isfile(filepath):
             return
 
-        fps = self.project_fps
-
+        playhead_frame = self.timeline.get_playhead_frame()
         if mode == 'first':
             source_frame = clip.in_frame
         elif mode == 'last':
             source_frame = clip.out_frame - 1
         else:
-            playhead_frame = self.timeline.get_playhead_frame()
             source_frame = playhead_frame - clip.start_frame + clip.in_frame
             source_frame = max(clip.in_frame, min(source_frame, clip.out_frame - 1))
 
-        time_seconds = frame_to_time(source_frame, fps)
-
-        stem = os.path.splitext(filepath)[0]
-        output_path = f"{stem}_frame_{source_frame}.png"
-
+        output_path = f"{os.path.splitext(filepath)[0]}_frame_{source_frame}.png"
         subprocess.run(
             [
                 get_ffmpeg_exe(), '-y',
-                '-ss', str(time_seconds),
+                '-ss', str(frame_to_time(source_frame, self.project_fps)),
                 '-i', filepath,
                 '-frames:v', '1',
                 '-q:v', '1',
@@ -1895,158 +1698,65 @@ class VideoStudio(ConfigWidget):
             ],
             check=False,
         )
-
         if not os.path.isfile(output_path):
             return
 
-        # Insert extracted frame as an image clip on the timeline
-        image_member_id = self.timeline.next_available_member_id()
-        image_member_config = {
-            '_TYPE': 'image',
-            'name': os.path.basename(output_path),
-            'browse.path': output_path,
-        }
-        playhead_frame = self.timeline.get_playhead_frame()
-        image_member = self.timeline.MediaMember(
-            timeline_view=self.timeline,
-            member_id=image_member_id,
+        # Insert extracted frame as an image clip on the track below
+        self.timeline.add_clip(
+            {
+                '_TYPE': 'image',
+                'name': os.path.basename(output_path),
+                'browse.path': output_path,
+            },
             start_frame=playhead_frame,
             track_index=clip.track_index + 1,
-            member_config=image_member_config,
         )
-        self.timeline.scene.addItem(image_member)
-        self.timeline.clips[image_member_id] = image_member
 
     def split_at_transitions(self):
         """Detect scene transitions in selected video clips and split at each transition."""
         from scenedetect import detect, ContentDetector
 
-        selected_items = self.timeline.scene.selectedItems()
-        if not selected_items:
-            return
-
-        ppf = self.timeline.units_per_frame
-
-        for clip in selected_items:
-            if not isinstance(clip, self.timeline.MediaMember):
+        for clip in self.timeline.selected_clips():
+            if clip.member_type != 'video' or not clip.filepath or not os.path.exists(clip.filepath):
                 continue
 
-            # Only process video clips
-            if clip.member_type != 'video':
-                continue
-
-            filepath = clip.filepath
-            if not filepath or not os.path.exists(filepath):
-                continue
-
-            # Detect scenes using scenedetect
             try:
-                scene_list = detect(filepath, ContentDetector())
+                scene_list = detect(clip.filepath, ContentDetector())
             except Exception:
                 continue
 
-            if not scene_list:
-                continue
+            # Timeline frames of the transitions (start of each scene after
+            # the first) that fall within the clip's in/out points
+            transition_times = [scene_start.get_seconds() for scene_start, _ in scene_list[1:]]
+            split_frames = sorted(
+                clip.start_frame + time_to_frame(t - clip.in_point, self.project_fps)
+                for t in transition_times
+                if clip.in_point < t < clip.out_point
+            )
 
-            # Get transition times (start of each scene after the first)
-            # Filter to only transitions within the clip's in/out points
-            split_frames = []
-            for scene_start, scene_end in scene_list[1:]:  # Skip first scene
-                transition_time = scene_start.get_seconds()
-
-                # Check if transition is within clip's visible portion
-                if transition_time <= clip.in_point or transition_time >= clip.out_point:
-                    continue
-
-                # Convert to timeline frame
-                frames_into_clip = time_to_frame(transition_time - clip.in_point, self.project_fps)
-                timeline_frame = clip.start_frame + frames_into_clip
-                split_frames.append(timeline_frame)
-
-            if not split_frames:
-                continue
-
-            split_frames.sort()
-
-            # Split clip at each transition (process in reverse to avoid index issues)
-            current_clip = clip
+            # Split from the last transition back, so `clip` stays the left-hand part
             for split_frame in reversed(split_frames):
-                # Ensure split point is within current clip bounds
-                clip_start = current_clip.start_frame
-                clip_end = current_clip.start_frame + current_clip.frame_count
+                self.timeline.split_clip_at(clip, split_frame)
 
-                if split_frame <= clip_start or split_frame >= clip_end:
-                    continue
-
-                # Calculate split point in media frames
-                frames_into_clip = split_frame - current_clip.start_frame
-                split_media_frame = current_clip.in_frame + frames_into_clip
-
-                # Store original out_frame
-                original_out_frame = current_clip.out_frame
-
-                # Trim current clip to end at split point
-                current_clip.out_frame = split_media_frame
-                current_clip.prepareGeometryChange()
-                current_clip.setRect(0, 0, current_clip.frame_count * ppf, 50)
-
-                # Create new clip for the portion after split
-                new_clip_id = self.timeline.next_available_member_id()
-                new_member_config = current_clip.member_config.copy()
-
-                new_clip = self.timeline.MediaMember(
-                    timeline_view=self.timeline,
-                    member_id=new_clip_id,
-                    start_frame=split_frame,
-                    in_frame=split_media_frame,
-                    out_frame=original_out_frame,
-                    track_index=current_clip.track_index,
-                    member_config=new_member_config,
-                )
-
-                # new_clip.in_frame = split_media_frame
-                # new_clip.out_frame = original_out_frame
-                new_clip.prepareGeometryChange()
-                new_clip.setRect(0, 0, new_clip.frame_count * ppf, 50)
-                new_clip.setPos(split_frame * ppf, current_clip.track_index * 60)
-
-                self.timeline.scene.addItem(new_clip)
-                self.timeline.clips[new_clip_id] = new_clip
-
-        self.timeline.studio.save()
+        self.save()
 
     def delete_clip(self):
         """Delete all selected clips from the timeline."""
-        selected_items = self.timeline.scene.selectedItems()
-        clips_to_delete = [
-            item for item in selected_items
-            if isinstance(item, self.timeline.MediaMember)
-        ]
-        if not clips_to_delete:
-            return
-
-        # Confirmation dialog
+        clips_to_delete = self.timeline.selected_clips()
         count = len(clips_to_delete)
-        msg = f"Delete {count} clip{'s' if count > 1 else ''}?"
-        reply = display_message_box(
-            icon=QMessageBox.Question,
-            title="Delete Clips",
-            text=msg,
-            buttons=QMessageBox.Yes | QMessageBox.No,
-        )
-        if reply != QMessageBox.Yes:
+        if not count or not confirm("Delete Clips", f"Delete {count} clip{'s' if count > 1 else ''}?"):
             return
 
         for clip in clips_to_delete:
             self.timeline.scene.removeItem(clip)
-            if clip.member_id in self.timeline.clips:
-                del self.timeline.clips[clip.member_id]
+            self.timeline.clips.pop(clip.member_id, None)
+            self.preview_panel.seek_decode_worker.current_tasks.pop(clip.member_id, None)
+            item = self.preview_panel._preview_item(clip.member_id)
+            if item:
+                self.preview_panel.scene.removeItem(item)
 
         self.timeline.update_scene_rect()
-        self.timeline.studio.save()
-
-    def export_project(self):
-        return
+        self.save()
 
     def render_project(self):
         """Open render dialog and start rendering."""
@@ -2105,30 +1815,17 @@ class VideoStudio(ConfigWidget):
         self.preview_panel.update_dimensions()
     
     def get_content_dimensions(self):
-        scene = self.preview_panel.scene
+        """Size of the bounding box of all clips shown in the preview."""
         bounding_rect = QRectF()
-
-        for item in scene.items():
-            if isinstance(item, PreviewClipItem) and item.pixmap:
-                item_rect = item.mapToScene(item.content_rect()).boundingRect()
-                if bounding_rect.isNull():
-                    bounding_rect = item_rect
-                else:
-                    bounding_rect = bounding_rect.united(item_rect)
-
+        for item in self.preview_panel.preview_items():
+            bounding_rect = bounding_rect.united(item.mapToScene(item.content_rect()).boundingRect())
         return int(bounding_rect.width()), int(bounding_rect.height())
 
 
 class ProjectSettingsDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowFlags(
-            Qt.Window
-            | Qt.WindowTitleHint
-            | Qt.WindowSystemMenuHint
-            | Qt.WindowCloseButtonHint
-            | Qt.WindowStaysOnTopHint
-        )
+        self.setWindowFlags(DIALOG_FLAGS)
         self.studio = parent
         self.setWindowTitle("Project Settings")
         self.resize(400, 300)
@@ -2167,23 +1864,7 @@ class ProjectSettingsDialog(QDialog):
         self.btn_fit_canvas = QPushButton("Fit canvas to contents")
         self.btn_fit_canvas.clicked.connect(self.fit_canvas_to_contents)
         self.layout.addWidget(self.btn_fit_canvas)
-
-        # Buttons
-        button_box = QWidget()
-        button_layout = QHBoxLayout(button_box)
-        button_layout.setContentsMargins(0, 0, 0, 0)
-
-        self.btn_cancel = QPushButton("Cancel")
-        self.btn_cancel.clicked.connect(self.reject)
-
-        self.btn_ok = QPushButton("OK")
-        self.btn_ok.clicked.connect(self.accept)
-
-        button_layout.addStretch()
-        button_layout.addWidget(self.btn_cancel)
-        button_layout.addWidget(self.btn_ok)
-
-        self.layout.addWidget(button_box)
+        self.layout.addWidget(button_row(("Cancel", self.reject), ("OK", self.accept)))
 
     def get_config(self):
         self.config_fields.update_config()
@@ -2222,13 +1903,7 @@ class ClipDurationDialog(QDialog):
     """Dialog to set the duration or end time of a clip numerically."""
     def __init__(self, parent=None, clip=None):
         super().__init__(parent)
-        self.setWindowFlags(
-            Qt.Window
-            | Qt.WindowTitleHint
-            | Qt.WindowSystemMenuHint
-            | Qt.WindowCloseButtonHint
-            | Qt.WindowStaysOnTopHint
-        )
+        self.setWindowFlags(DIALOG_FLAGS)
         self.setWindowTitle("Set Duration")
         self.clip_start_time = clip.start_time
         min_duration = 1.0 / parent.project_fps
@@ -2236,18 +1911,16 @@ class ClipDurationDialog(QDialog):
         layout = QVBoxLayout(self)
 
         self.duration_spin = QDoubleSpinBox()
-        self.duration_spin.setDecimals(3)
-        self.duration_spin.setRange(min_duration, 86400.0)
-        self.duration_spin.setSuffix(' s')
-        self.duration_spin.setValue(clip.duration)
-
         self.end_spin = QDoubleSpinBox()
-        self.end_spin.setDecimals(3)
-        self.end_spin.setRange(self.clip_start_time + min_duration, 86400.0)
-        self.end_spin.setSuffix(' s')
-        self.end_spin.setValue(self.clip_start_time + clip.duration)
+        for label_text, spin, minimum, value in (
+            ('Duration', self.duration_spin, min_duration, clip.duration),
+            ('End time', self.end_spin, self.clip_start_time + min_duration, self.clip_start_time + clip.duration),
+        ):
+            spin.setDecimals(3)
+            spin.setRange(minimum, 86400.0)
+            spin.setSuffix(' s')
+            spin.setValue(value)
 
-        for label_text, spin in (('Duration', self.duration_spin), ('End time', self.end_spin)):
             row = QWidget()
             row_layout = QHBoxLayout(row)
             row_layout.setContentsMargins(0, 0, 0, 0)
@@ -2323,13 +1996,7 @@ class RenderDialog(QDialog):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowFlags(
-            Qt.Window
-            | Qt.WindowTitleHint
-            | Qt.WindowSystemMenuHint
-            | Qt.WindowCloseButtonHint
-            | Qt.WindowStaysOnTopHint
-        )
+        self.setWindowFlags(DIALOG_FLAGS)
         self.studio = parent
         self.setWindowTitle("Render Project")
         self.resize(450, 500)
@@ -2509,39 +2176,11 @@ class RenderDialog(QDialog):
         self.config_fields.build_schema()
         self.config_fields.load()
         self.layout.addWidget(self.config_fields)
-
-        # Buttons
-        button_box = QWidget()
-        button_layout = QHBoxLayout(button_box)
-        button_layout.setContentsMargins(0, 0, 0, 0)
-
-        self.btn_cancel = QPushButton("Cancel")
-        self.btn_cancel.clicked.connect(self.reject)
-
-        self.btn_render = QPushButton("Render")
-        self.btn_render.clicked.connect(self._on_render)
-
-        button_layout.addStretch()
-        button_layout.addWidget(self.btn_cancel)
-        button_layout.addWidget(self.btn_render)
-        self.layout.addWidget(button_box)
+        self.layout.addWidget(button_row(("Cancel", self.reject), ("Render", self._on_render)))
 
     def _has_loop_region(self):
         """Check if the timeline has loop flags set."""
-        tl = self.studio.timeline
-        return (
-            tl.loop_start_flag is not None
-            and tl.loop_end_flag is not None
-        )
-
-    def _calculate_timeline_end_frame(self):
-        """Find the last frame across all clips."""
-        end = 0
-        for clip in self.studio.timeline.clips.values():
-            clip_end = clip.start_frame + clip.frame_count
-            if clip_end > end:
-                end = clip_end
-        return end
+        return self.studio.timeline.loop_start_flag is not None
 
     def _on_render(self):
         """Validate settings and accept dialog."""
@@ -2579,55 +2218,30 @@ class RenderDialog(QDialog):
         self.config_fields.update_config()
         config = self.config_fields.get_config()
 
-        fmt = config.get('format', 'MP4 (H.264)')
-        fmt_info = FORMAT_CODEC_MAP[fmt]
-
-        # Resolution
-        if config.get('resolution') == 'Custom':
-            width = config.get('custom_width', self.studio.project_width)
-            height = config.get('custom_height', self.studio.project_height)
-        else:
-            width = self.studio.project_width
-            height = self.studio.project_height
-
-        # FPS
-        if config.get('fps_mode') == 'Custom':
-            fps = float(config.get('custom_fps', 30))
-        else:
-            fps = float(self.studio.project_fps)
-
-        # CRF
+        studio = self.studio
+        timeline = studio.timeline
+        fmt_info = FORMAT_CODEC_MAP[config.get('format', 'MP4 (H.264)')]
+        custom_resolution = config.get('resolution') == 'Custom'
         quality = config.get('quality', 'High')
-        if quality == 'Custom CRF':
-            crf = config.get('custom_crf', 18)
-        else:
-            crf = QUALITY_CRF_MAP.get(quality, 18)
 
-        # Frame range
         if config.get('use_loop_region') and self._has_loop_region():
-            start_frame = self.studio.timeline.get_loop_start_frame()
-            end_frame = self.studio.timeline.get_loop_end_frame()
+            start_frame, end_frame = timeline.get_loop_start_frame(), timeline.get_loop_end_frame()
         elif config.get('auto_duration', True):
             start_frame = 0
-            end_frame = self._calculate_timeline_end_frame()
+            end_frame = max((clip.start_frame + clip.frame_count for clip in timeline.clips.values()), default=0)
         else:
-            start_frame = config.get('start_frame', 0)
-            end_frame = config.get('end_frame', 300)
-
-        # Audio codec
-        audio_codec_key = config.get('audio_codec', 'AAC')
-        audio_codec = AUDIO_CODEC_MAP.get(audio_codec_key)
+            start_frame, end_frame = config.get('start_frame', 0), config.get('end_frame', 300)
 
         return {
             'output_path': config.get('output_path', ''),
             'vcodec': fmt_info['vcodec'],
             'ext': fmt_info['ext'],
-            'width': width,
-            'height': height,
-            'fps': fps,
-            'crf': crf,
+            'width': config.get('custom_width', studio.project_width) if custom_resolution else studio.project_width,
+            'height': config.get('custom_height', studio.project_height) if custom_resolution else studio.project_height,
+            'fps': float(config.get('custom_fps', 30) if config.get('fps_mode') == 'Custom' else studio.project_fps),
+            'crf': config.get('custom_crf', 18) if quality == 'Custom CRF' else QUALITY_CRF_MAP.get(quality, 18),
             'pix_fmt': config.get('pix_fmt', 'yuv420p'),
-            'audio_codec': audio_codec,
+            'audio_codec': AUDIO_CODEC_MAP.get(config.get('audio_codec', 'AAC')),
             'sample_rate': int(config.get('sample_rate', 48000)),
             'channels': 2 if config.get('channels') == 'Stereo' else 1,
             'audio_bitrate': config.get('audio_bitrate', '192k'),
@@ -2643,13 +2257,7 @@ class RenderProgressDialog(QDialog):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowFlags(
-            Qt.Window
-            | Qt.WindowTitleHint
-            | Qt.WindowSystemMenuHint
-            | Qt.WindowCloseButtonHint
-            | Qt.WindowStaysOnTopHint
-        )
+        self.setWindowFlags(DIALOG_FLAGS)
         self.setWindowTitle("Rendering")
         self.setMinimumWidth(400)
         self.setModal(True)
@@ -2685,17 +2293,18 @@ class RenderProgressDialog(QDialog):
 
     def on_finished(self):
         self.status_label.setText("Render complete!")
-        self.btn_cancel.setText("Close")
-        self.btn_cancel.clicked.disconnect()
-        self.btn_cancel.clicked.connect(self.accept)
+        self._make_close_button(self.accept)
 
     def on_error(self, msg):
         self.status_label.setText("Error:")
         self.error_view.setPlainText(str(msg).strip())
         self.error_view.setVisible(True)
+        self._make_close_button(self.reject)
+
+    def _make_close_button(self, slot):
         self.btn_cancel.setText("Close")
         self.btn_cancel.clicked.disconnect()
-        self.btn_cancel.clicked.connect(self.reject)
+        self.btn_cancel.clicked.connect(slot)
 
     def _on_cancel(self):
         self.cancelled.emit()
@@ -2712,9 +2321,29 @@ class RenderWorker(QObject):
 
     def __init__(self, studio, render_config):
         super().__init__()
-        self.studio = studio
         self.config = render_config
+        self.project_fps = studio.project_fps
         self._cancelled = False
+
+        # Snapshot the timeline here, on the main thread, as `run` runs on the render thread
+        self.clip_data_list = [{
+            'member_id': clip.member_id,
+            'filepath': clip.filepath,
+            'media_type': clip.member_type,
+            'camera_id': clip.member_config.get('camera_id'),
+            'start_frame': clip.start_frame,
+            'in_frame': clip.in_frame,
+            'out_frame': clip.out_frame,
+            'frame_count': clip.frame_count,
+            'track_index': clip.track_index,
+            'is_disabled': clip.is_disabled,
+            'scale': clip.scale,
+            'pos_x': clip.pos_x,
+            'pos_y': clip.pos_y,
+            'rotation': clip.rotation,
+            'volume': clip.member_config.get('volume', 100),
+        } for clip in studio.timeline.clips.values()]
+        self.track_configs = studio.track_control_panel.get_config()
 
     def cancel(self):
         self._cancelled = True
@@ -2733,7 +2362,7 @@ class RenderWorker(QObject):
         )
 
         cfg = self.config
-        fps = cfg['fps']
+        fps = self.project_fps
         start_frame = cfg['start_frame']
         end_frame = cfg['end_frame']
         total_frames = end_frame - start_frame
@@ -2742,79 +2371,63 @@ class RenderWorker(QObject):
             self.error.emit("No frames to render.")
             return
 
-        # Serialize clip data from timeline (avoid cross-thread Qt access)
-        clip_data_list = []
-        for clip_id, clip in self.studio.timeline.clips.items():
-            clip_data_list.append({
-                'member_id': clip.member_id,
-                'filepath': clip.filepath,
-                'media_type': clip.member_type,
-                'start_frame': clip.start_frame,
-                'in_frame': clip.in_frame,
-                'out_frame': clip.out_frame,
-                'frame_count': clip.frame_count,
-                'track_index': clip.track_index,
-                'is_disabled': clip.is_disabled,
-                'scale': getattr(clip, 'scale', 1.0),
-                'pos_x': getattr(clip, 'pos_x', 0.0),
-                'pos_y': getattr(clip, 'pos_y', 0.0),
-                'rotation': getattr(clip, 'rotation', 0.0),
-                'volume': clip.member_config.get('volume', 100),
-            })
-
-        track_configs = self.studio.track_control_panel.get_config()
-
-        # Phase 1: Audio
-        temp_audio = None
-        if cfg['audio_codec'] is not None:
-            self.status.emit("Rendering audio...")
-            audio_clips = build_audio_clip_infos(
-                clip_data_list, track_configs, fps
-            )
-
-            import tempfile
-            temp_audio = os.path.join(
-                tempfile.gettempdir(), '_render_audio.wav'
-            )
-            start_time = start_frame / fps
-            duration = total_frames / fps
-            render_timeline_audio(
-                audio_clips, start_time, duration, fps, temp_audio
-            )
-
-        if self._cancelled:
-            self._cleanup(temp_audio, None)
-            return
-
-        # Phase 2: Video
-        self.status.emit("Rendering video...")
-
         def progress_callback(current, total):
             self.progress.emit(current, total)
             return not self._cancelled
 
         output_path = cfg['output_path']
-        render_timeline_video(
-            clip_data_list=clip_data_list,
-            start_frame=start_frame,
-            end_frame=end_frame,
-            fps=fps,
-            width=cfg['width'],
-            height=cfg['height'],
-            output_path=output_path,
-            vcodec=cfg['vcodec'],
-            crf=cfg['crf'],
-            pix_fmt=cfg['pix_fmt'],
-            audio_path=temp_audio,
-            audio_codec=cfg['audio_codec'],
-            audio_bitrate=cfg['audio_bitrate'],
-            sample_rate=cfg['sample_rate'],
-            channels=cfg['channels'],
-            progress_callback=progress_callback,
-        )
+        temp_audio = None
+        try:
+            sources = {}
+            for clip in self.clip_data_list:
+                if (clip['media_type'] == '3d_camera' and not clip['is_disabled']
+                        and clip['start_frame'] < end_frame
+                        and clip['start_frame'] + clip['frame_count'] > start_frame):
+                    path = clip['filepath']
+                    if path not in sources:
+                        from plugins.studio.utils.camera_source import CameraSource
+                        sources[path] = CameraSource(path)
+                    clip['frame_provider'] = partial(sources[path].frame, clip['camera_id'],
+                                                     width=cfg['width'], height=cfg['height'])
+            # Phase 1: Audio
+            if cfg['audio_codec'] is not None:
+                self.status.emit("Rendering audio...")
+                temp_audio = os.path.join(tempfile.gettempdir(), '_render_audio.wav')
+                render_timeline_audio(
+                    build_audio_clip_infos(self.clip_data_list, self.track_configs, fps),
+                    start_frame / fps, total_frames / fps, fps, temp_audio
+                )
 
-        # Clean up temp audio
-        self._cleanup(temp_audio, None)
+            if self._cancelled:
+                return
+
+            # Phase 2: Video
+            self.status.emit("Rendering video...")
+            render_timeline_video(
+                clip_data_list=self.clip_data_list,
+                start_frame=start_frame,
+                end_frame=end_frame,
+                fps=cfg['fps'],
+                project_fps=fps,
+                width=cfg['width'],
+                height=cfg['height'],
+                output_path=output_path,
+                vcodec=cfg['vcodec'],
+                crf=cfg['crf'],
+                pix_fmt=cfg['pix_fmt'],
+                audio_path=temp_audio,
+                audio_codec=cfg['audio_codec'],
+                audio_bitrate=cfg['audio_bitrate'],
+                sample_rate=cfg['sample_rate'],
+                channels=cfg['channels'],
+                progress_callback=progress_callback,
+            )
+        finally:
+            if temp_audio and os.path.exists(temp_audio):
+                try:
+                    os.remove(temp_audio)
+                except OSError:
+                    pass
 
         if self._cancelled:
             # Remove partial output
@@ -2823,13 +2436,6 @@ class RenderWorker(QObject):
             return
 
         self.finished.emit()
-
-    def _cleanup(self, temp_audio, _):
-        if temp_audio and os.path.exists(temp_audio):
-            try:
-                os.remove(temp_audio)
-            except OSError:
-                pass
 
 
 class TimelineScene(QGraphicsScene):
@@ -2841,16 +2447,15 @@ class TimelineScene(QGraphicsScene):
 
     def drawBackground(self, painter, rect):
         super().drawBackground(painter, rect)
-        from gui.style import TEXT_COLOR, SECONDARY_COLOR
+        from gui.gui_utils.style import TEXT_COLOR, SECONDARY_COLOR
         border_color = QColor(TEXT_COLOR)
         border_color.setAlphaF(0.3)
         painter.setPen(QPen(border_color))
         painter.setBrush(QBrush(QColor(SECONDARY_COLOR)))
-        for i, _ in enumerate(self.timeline_view.tracks):
-            y = i * 60
-            if y + 60 < rect.y() or y > rect.y() + rect.height():
-                continue
-            painter.drawRect(QRectF(rect.x(), y, rect.width(), 60))
+        for i in range(len(self.timeline_view.tracks)):
+            y = i * TRACK_HEIGHT
+            if rect.y() - TRACK_HEIGHT <= y <= rect.bottom():
+                painter.drawRect(QRectF(rect.x(), y, rect.width(), TRACK_HEIGHT))
 
 
 class TimelineView(QGraphicsView):
@@ -2875,7 +2480,6 @@ class TimelineView(QGraphicsView):
         self.clips = {}
         self.tracks = []
         self.playhead_frame = 0  # Current playhead position in frames
-        self.playhead_item = None
         self.units_per_frame = 3  # Base scale factor (units per frame)
         self._updating_playhead = False  # Flag to prevent feedback loop
 
@@ -2893,32 +2497,22 @@ class TimelineView(QGraphicsView):
         self.loop_start_flag = None
         self.loop_end_flag = None
 
-        # Initialize timeline with default tracks.
-        self.scene.clear()
-        self.tracks = []
-        
         self.scene.setSceneRect(0, 0, 3000, 600)
-        
-        # Create draggable playhead
-        self.playhead_item = self.PlayheadItem(len(self.tracks) * 60)
-        self.playhead_item.timeline_view = self
+
+        # Draggable playhead, sized to the tracks by `VideoStudio.load_tracks`
+        self.playhead_item = self.PlayheadItem(self, 0)
         self.scene.addItem(self.playhead_item)
-    
+
     def set_playhead_frame(self, frame_number: int):
         """Set playhead position in frames."""
         self.playhead_frame = frame_number
-        if self.playhead_item:
-            x = frame_number * self.units_per_frame
-            self._updating_playhead = True  # Set flag before programmatic update
-            self.playhead_item.setPos(x, 0)
-            self._updating_playhead = False  # Clear flag after update
+        self._updating_playhead = True  # Set flag before programmatic update
+        self.playhead_item.setPos(frame_number * self.units_per_frame, 0)
+        self._updating_playhead = False
 
     def get_playhead_frame(self) -> int:
         """Get current playhead position in frames from playhead's actual position."""
-        if self.playhead_item:
-            x = self.playhead_item.pos().x()
-            return int(x / self.units_per_frame)
-        return 0
+        return int(self.playhead_item.pos().x() / self.units_per_frame)
 
     def get_playhead_time(self) -> float:
         """Get current playhead position in seconds (convenience method)."""
@@ -2933,42 +2527,21 @@ class TimelineView(QGraphicsView):
             self.loop_end_flag = None
             return
 
-        height = len(self.tracks) * 60
-        fps = self.studio.project_fps
-        current_frame = self.get_playhead_frame()
-        end_frame = current_frame + int(fps * 5)
-
-        self.loop_start_flag = self.LoopFlagItem(
-            height, is_start=True,
-        )
-        self.loop_start_flag.timeline_view = self
-        self.loop_start_flag.frame = current_frame
-        self.loop_start_flag.setPos(
-            current_frame * self.units_per_frame, 0,
-        )
+        # Loop the 5 seconds from the playhead
+        start_frame = self.get_playhead_frame()
+        end_frame = start_frame + int(self.studio.project_fps * 5)
+        self.loop_start_flag = self.LoopFlagItem(self, start_frame, is_start=True)
+        self.loop_end_flag = self.LoopFlagItem(self, end_frame, is_start=False)
         self.scene.addItem(self.loop_start_flag)
-
-        self.loop_end_flag = self.LoopFlagItem(
-            height, is_start=False,
-        )
-        self.loop_end_flag.timeline_view = self
-        self.loop_end_flag.frame = end_frame
-        self.loop_end_flag.setPos(
-            end_frame * self.units_per_frame, 0,
-        )
         self.scene.addItem(self.loop_end_flag)
 
     def get_loop_start_frame(self):
         """Get loop start position in frames."""
-        if self.loop_start_flag is None:
-            return 0
-        return self.loop_start_flag.frame
+        return self.loop_start_flag.frame if self.loop_start_flag else 0
 
     def get_loop_end_frame(self):
         """Get loop end position in frames."""
-        if self.loop_end_flag is None:
-            return 0
-        return self.loop_end_flag.frame
+        return self.loop_end_flag.frame if self.loop_end_flag else 0
 
     def _on_playhead_moved(self):
         """Only render frame manually if not playing (scrub)."""
@@ -3010,27 +2583,65 @@ class TimelineView(QGraphicsView):
 
     def update_scene_rect(self):
         """Recalculate scene rect to fit content plus padding."""
-        max_x = 0
-        for clip in self.clips.values():
-            clip_end = clip.pos().x() + clip.rect().width()
-            if clip_end > max_x:
-                max_x = clip_end
-        playhead_x = self.playhead_frame * self.units_per_frame
-        if playhead_x > max_x:
-            max_x = playhead_x
+        edges = [clip.pos().x() + clip.rect().width() for clip in self.clips.values()]
+        edges.append(self.playhead_frame * self.units_per_frame)
         if self.loop_end_flag is not None:
-            flag_x = self.loop_end_flag.pos().x()
-            if flag_x > max_x:
-                max_x = flag_x
-        t = self.transform()
-        padding = (self.viewport().width() / t.m11()
-                   if t.m11() > 0
-                   else self.viewport().width())
-        total_width = max(padding, max_x + padding)
-        timeline_height = max(1, len(self.tracks)) * 60
-        self.scene.setSceneRect(0, 0, total_width, timeline_height)
+            edges.append(self.loop_end_flag.pos().x())
+        # Pad by one viewport width, in scene units
+        zoom = self.transform().m11()
+        padding = self.viewport().width() / zoom if zoom > 0 else self.viewport().width()
+        self.scene.setSceneRect(0, 0, max(edges) + padding, max(1, len(self.tracks)) * TRACK_HEIGHT)
 
-    def add_insertable_entity(self, item, del_pairs=None):
+    def add_clip(self, member_config, start_frame=0, track_index=0, in_frame=0, out_frame=None,
+                 member_id=None, is_locked=False, is_disabled=False):
+        """Create a clip on the timeline and return it."""
+        member_id = member_id or self.next_available_member_id()
+        clip = self.MediaMember(
+            timeline_view=self,
+            member_id=member_id,
+            member_config=member_config,
+            start_frame=start_frame,
+            in_frame=in_frame,
+            out_frame=out_frame,
+            track_index=track_index,
+        )
+        clip.is_locked = is_locked
+        clip.is_disabled = is_disabled
+        self.scene.addItem(clip)
+        self.clips[member_id] = clip
+        return clip
+
+    def split_clip_at(self, clip, frame: int):
+        """Split a clip at a timeline frame, returning the new right-hand clip,
+        or None if the frame isn't inside the clip."""
+        if not clip.start_frame < frame < clip.start_frame + clip.frame_count:
+            return None
+        split_media_frame = clip.in_frame + frame - clip.start_frame
+        new_clip = self.add_clip(
+            clip.member_config.copy(),
+            start_frame=frame,
+            track_index=clip.track_index,
+            in_frame=split_media_frame,
+            out_frame=clip.out_frame,
+        )
+        clip.out_frame = split_media_frame
+        clip.update_rect()
+        return new_clip
+
+    def selected_clips(self):
+        return [item for item in self.scene.selectedItems() if isinstance(item, self.MediaMember)]
+
+    def clips_at_frame(self, frame: int):
+        """Enabled clips spanning the timeline frame."""
+        return [
+            clip for clip in self.clips.values()
+            if not clip.is_disabled and clip.start_frame <= frame < clip.start_frame + clip.frame_count
+        ]
+
+    def clips_at_time(self, time_seconds: float):
+        return self.clips_at_frame(time_to_frame(time_seconds, self.studio.project_fps))
+
+    def add_insertable_entity(self, item):
         self.add_insertable_clips([{'member_config': item}])
 
     def add_insertable_clips(self, clips_data):
@@ -3047,7 +2658,7 @@ class TimelineView(QGraphicsView):
         for clip_dict in clips_data:
             offset = QPointF(
                 clip_dict.get('start_frame', 0) * self.units_per_frame,
-                clip_dict.get('track_index', 0) * 60,
+                clip_dict.get('track_index', 0) * TRACK_HEIGHT,
             )
             entity = self.MediaMember(
                 timeline_view=self,
@@ -3065,32 +2676,19 @@ class TimelineView(QGraphicsView):
         self.setFocus()
 
     def add_entity(self):
-        start_member_id = int(self.next_available_member_id())
-
-        member_index_id_map = {}
-        for i, enitity_tup in enumerate(self.new_members):
-            entity_id = str(start_member_id + i)
-            _, entity = enitity_tup
-            entity_config = entity.member_config
-
-            # Use entity's current position after mouse movement
-            current_pos = entity.pos()
-
-            member = self.MediaMember(
-                timeline_view=self,
-                member_id=entity_id,
-                start_frame=max(0, int(current_pos.x() / self.units_per_frame)),
-                track_index=max(0, int(current_pos.y() / 60)),
-                member_config=entity_config,
+        """Place the clips attached to the mouse at their current positions."""
+        for _, entity in self.new_members:
+            pos = entity.pos()
+            self.add_clip(
+                entity.member_config,
+                start_frame=max(0, int(pos.x() / self.units_per_frame)),
+                track_index=max(0, int(pos.y() / TRACK_HEIGHT)),
                 in_frame=entity.in_frame,
                 out_frame=entity.out_frame,
+                is_disabled=entity.is_disabled,
             )
-            member.is_disabled = entity.is_disabled
             # set z
             # member.setZValue(1)
-            self.scene.addItem(member)
-            self.clips[entity_id] = member
-            member_index_id_map[i] = entity_id
 
         self.cancel_new_entity()
         self.update_scene_rect()
@@ -3098,123 +2696,83 @@ class TimelineView(QGraphicsView):
 
     def cancel_new_entity(self):
         # Remove the new entity from the scene and delete it
-        if self.new_members:
-            for pos, entity in self.new_members:
-                self.scene.removeItem(entity)
+        for _, entity in self.new_members or []:
+            self.scene.removeItem(entity)
 
         self.new_members = None
         # self.del_pairs = None
         self.update()
-        
+
     def next_available_member_id(self) -> str:
-        member_ids = [int(k) for k in self.clips.keys()] + [0]
-        return str(max(member_ids) + 1)
+        return str(max(map(int, self.clips), default=0) + 1)
 
     def contextMenuEvent(self, event):
         studio_menu = self.studio.timeline_toolbar
         schema = [item.copy() for item in studio_menu.schema]
         schema[0].pop('target')
-        schema[0]['submenu'] = studio_menu.create_new_member_menu()
+        schema[0]['submenu'] = studio_menu.new_member_schema()
         menu = CustomMenu(parent=self, schema=schema)
         menu.show_popup_menu()
     
     def wheelEvent(self, event):
         """Handle mouse wheel event for zooming with Ctrl."""
         if event.modifiers() == Qt.ControlModifier:
-            # Perform zoom
             if event.angleDelta().y() > 0:
                 self.zoom_in()
             else:
                 self.zoom_out()
-
             event.accept()
         else:
             super().wheelEvent(event)
 
     def dragEnterEvent(self, event):
-        """Handle drag enter event."""
         if event.mimeData().hasUrls():
             event.acceptProposedAction()
         else:
             event.ignore()
 
-    def dragMoveEvent(self, event):
-        """Handle drag move event."""
-        if event.mimeData().hasUrls():
-            event.acceptProposedAction()
-        else:
-            event.ignore()
+    dragMoveEvent = dragEnterEvent
 
     def dropEvent(self, event):
-        """Handle drop event - add clips to timeline."""
-        mime_data = event.mimeData()
-
-        # Get drop position in scene coordinates
+        """Add dropped media files (from the file manager or Collections) to
+        the timeline, one after another from the drop position."""
         pos = self.mapToScene(event.pos())
         start_frame = max(0, int(pos.x() / self.units_per_frame))
-        track_index = max(0, int(pos.y() / 60))
+        track_index = min(max(0, int(pos.y() / TRACK_HEIGHT)), len(self.tracks) - 1)
 
-        # Ensure track index is valid
-        if track_index >= len(self.tracks):
-            track_index = len(self.tracks) - 1
+        added = False
+        for url in event.mimeData().urls():
+            filepath = url.toLocalFile()
+            media_type = get_media_type_from_ext(os.path.splitext(filepath)[1].lower())
+            if media_type is None or not os.path.exists(filepath):
+                continue
+            clip = self.add_clip(
+                {
+                    "_TYPE": media_type,
+                    "name": os.path.basename(filepath),
+                    "mode": "Browse",
+                    "browse.path": filepath,
+                },
+                start_frame=start_frame,
+                track_index=track_index,
+            )
+            start_frame += clip.frame_count
+            added = True
 
-        filepaths = []
-
-        # Handle files dropped from file manager, MediaBin, or Collections
-        if mime_data.hasUrls():
-            for url in mime_data.urls():
-                filepath = url.toLocalFile()
-                if os.path.exists(filepath):
-                    filepaths.append(filepath)
-
-        if not filepaths:
+        if not added:
             event.ignore()
             return
 
-        if len(filepaths) > 1:
-            raise NotImplementedError()
-
-        filepath = filepaths[0]
-        ext = os.path.splitext(filepath)[1].lower()
-        media_type = get_media_type_from_ext(ext)
-
-        # Determine media type from extension
-        if media_type is None:
-            event.ignore()
-            return
-
-        config = {
-            "_TYPE": media_type,
-            "name": os.path.basename(filepath),
-            "mode": "Browse",
-            "browse.path": filepath,
-        }
-
-        # Create clip directly at drop position
-        clip_id = self.next_available_member_id()
-        member = self.MediaMember(
-            timeline_view=self,
-            member_id=clip_id,
-            start_frame=start_frame,
-            track_index=track_index,
-            member_config=config,
-        )
-        self.scene.addItem(member)
-        self.clips[clip_id] = member
         self.update_scene_rect()
-
+        self.studio.save()
         event.acceptProposedAction()
 
     def _get_snap_candidates(self):
-        """Get all potential snap points from other clips."""
+        """Start and end x positions of the unselected clips."""
         snap_points = []
         for clip in self.clips.values():
-            if clip.isSelected():
-                continue
-            clip_start = clip.pos().x()
-            clip_end = clip.pos().x() + clip.rect().width()
-            snap_points.extend([clip_start, clip_end])
-
+            if not clip.isSelected():
+                snap_points.extend([clip.pos().x(), clip.pos().x() + clip.rect().width()])
         return snap_points
 
     def mouseReleaseEvent(self, event):
@@ -3272,129 +2830,101 @@ class TimelineView(QGraphicsView):
             # their relative offsets
             first_entity = self.new_members[0][1]
             base_x = mouse_point.x() - first_entity.rect().width() / 2
-            base_y = (mouse_point.y() // 60) * 60
+            base_y = (mouse_point.y() // TRACK_HEIGHT) * TRACK_HEIGHT
             for offset, entity in self.new_members:
                 entity.setPos(
                     max(0, base_x + offset.x()),
                     max(0, base_y + offset.y()),
                 )
 
-            if self.scene:
-                self.scene.update()
+            self.scene.update()
             self.update()
 
         super().mouseMoveEvent(event)
 
     def keyPressEvent(self, event):
-        if event.key() == Qt.Key_Delete or event.key() == Qt.Key_Escape:
-            if self.new_members:
-                self.cancel_new_entity()
-                event.accept()
-                return
-
-        if event.key() == Qt.Key_Delete:
+        key = event.key()
+        ctrl = event.modifiers() == Qt.ControlModifier
+        if key in (Qt.Key_Delete, Qt.Key_Escape) and self.new_members:
+            self.cancel_new_entity()
+        elif key == Qt.Key_Delete:
             self.studio.delete_clip()
-            event.accept()
-        elif event.key() == Qt.Key_Escape:
-            selected_items = self.scene.selectedItems()
-            if selected_items:
-                # deselect all items
-                self.scene.clearSelection()
-                event.accept()
-                return
-
-        elif event.modifiers() == Qt.ControlModifier:
-            if event.key() == Qt.Key_C:
-                self.studio.copy_clips()
-                event.accept()
-            elif event.key() == Qt.Key_V:
-                self.studio.paste_clips()
-                event.accept()
-            else:
-                super().keyPressEvent(event)
+        elif key == Qt.Key_Escape:
+            self.scene.clearSelection()
+        elif ctrl and key == Qt.Key_C:
+            self.studio.copy_clips()
+        elif ctrl and key == Qt.Key_V:
+            self.studio.paste_clips()
         else:
             super().keyPressEvent(event)
-
+            return
+        event.accept()
 
     class PlayheadItem(QGraphicsLineItem):
         """Draggable playhead indicator for the timeline."""
 
-        def __init__(self, height, parent=None):
-            super().__init__(0, 0, 0, height, parent)
+        def __init__(self, timeline_view, height):
+            super().__init__(0, 0, 0, height)
+            self.timeline_view = timeline_view
             pen = QPen(QColor(255, 0, 0), 2)
-            pen.setCosmetic(True)
+            pen.setCosmetic(True)  # fixed width regardless of zoom
             self.setPen(pen)
             self.setFlag(QGraphicsItem.ItemIsMovable, True)
             self.setFlag(QGraphicsItem.ItemIsSelectable, False)
             self.setFlag(QGraphicsItem.ItemSendsGeometryChanges, True)
-            # set to fixed 1px width ( pen)
             self.setZValue(100)  # Ensure playhead is on top
-            self.timeline_view = None
 
         def itemChange(self, change, value):
-            """Constrain playhead to vertical movement only."""
-            if change == QGraphicsItem.ItemPositionChange and self.timeline_view:
+            """Constrain playhead to horizontal movement at x >= 0."""
+            if change == QGraphicsItem.ItemPositionChange:
                 self.timeline_view.scene.clearSelection()
-                new_pos = QPointF(value)
-                # Keep y = 0
-                new_pos.setY(0)
-                # Constrain to non-negative x
-                if new_pos.x() < 0:
-                    new_pos.setX(0)
-                return new_pos
-            elif change == QGraphicsItem.ItemPositionHasChanged and self.timeline_view:  # different from ItemPositionChange
-                # Only notify timeline if this is a user-initiated drag, not a programmatic update
-                if not self.timeline_view._updating_playhead:
-                    self.timeline_view.studio.preview_panel.stop_playback()
-                    self.timeline_view._on_playhead_moved()
+                return QPointF(max(0.0, QPointF(value).x()), 0)
+            # Only notify timeline if this is a user-initiated drag, not a programmatic update
+            if change == QGraphicsItem.ItemPositionHasChanged and not self.timeline_view._updating_playhead:
+                self.timeline_view.studio.preview_panel.stop_playback()
+                self.timeline_view._on_playhead_moved()
             return super().itemChange(change, value)
 
     class LoopFlagItem(QGraphicsItemGroup):
-        """Draggable loop flag with a small handle rectangle."""
+        """Loop start/end flag, dragged by a small handle and snapped to frames."""
 
-        def __init__(self, height, is_start=True, parent=None):
-            super().__init__(parent)
-            from gui.style import TEXT_COLOR
+        def __init__(self, timeline_view, frame, is_start=True):
+            super().__init__()
+            from gui.gui_utils.style import TEXT_COLOR
+            self.timeline_view = timeline_view
+            self.frame = frame
             self._is_start = is_start
             self._dragging = False
             self._drag_offset = 0
-            self.timeline_view = None
-            self.frame = 0
 
             color = QColor(TEXT_COLOR)
             pen = QPen(color, 1)
             pen.setCosmetic(True)
 
             # Vertical line spanning full timeline height
-            self._line = QGraphicsLineItem(0, 0, 0, height)
+            self._line = QGraphicsLineItem(0, 0, 0, len(timeline_view.tracks) * TRACK_HEIGHT)
             self._line.setPen(pen)
             self.addToGroup(self._line)
 
-            # Handle rectangle (10x10)
-            if is_start:
-                self._handle = QGraphicsRectItem(-10, 0, 10, 10)
-            else:
-                self._handle = QGraphicsRectItem(0, 0, 10, 10)
+            # 10x10 handle, outside the loop region
+            self._handle = QGraphicsRectItem(-10 if is_start else 0, 0, 10, 10)
             self._handle.setBrush(QBrush(color))
             self._handle.setPen(QPen(Qt.NoPen))
             self.addToGroup(self._handle)
 
             self.setZValue(99)
             self.setFlag(QGraphicsItem.ItemIsMovable, False)
+            self.setPos(frame * timeline_view.units_per_frame, 0)
 
         def update_height(self, h):
             """Resize the vertical line when tracks change."""
             self._line.setLine(0, 0, 0, h)
 
         def mousePressEvent(self, event):
-            handle_rect = self._handle.mapToScene(
-                self._handle.boundingRect()
-            ).boundingRect()
+            handle_rect = self._handle.mapToScene(self._handle.boundingRect()).boundingRect()
             if handle_rect.contains(event.scenePos()):
                 self._dragging = True
-                self._drag_offset = (
-                    event.scenePos().x() - self.pos().x()
-                )
+                self._drag_offset = event.scenePos().x() - self.pos().x()
                 event.accept()
             else:
                 event.ignore()
@@ -3403,10 +2933,7 @@ class TimelineView(QGraphicsView):
             if not self._dragging:
                 event.ignore()
                 return
-            new_x = event.scenePos().x() - self._drag_offset
-            if new_x < 0:
-                new_x = 0
-            self.setPos(new_x, 0)
+            self.setPos(max(0.0, event.scenePos().x() - self._drag_offset), 0)
             event.accept()
 
         def mouseReleaseEvent(self, event):
@@ -3414,29 +2941,17 @@ class TimelineView(QGraphicsView):
                 event.ignore()
                 return
             self._dragging = False
-            # Snap to nearest frame boundary
-            if self.timeline_view:
-                upf = self.timeline_view.units_per_frame
-                frame = round(self.pos().x() / upf)
-                if frame < 0:
-                    frame = 0
-                # Enforce start < end constraint
-                tv = self.timeline_view
-                if self._is_start and tv.loop_end_flag is not None:
-                    end_frame = round(
-                        tv.loop_end_flag.pos().x() / upf
-                    )
-                    if frame >= end_frame:
-                        frame = end_frame - 1
-                elif (not self._is_start
-                        and tv.loop_start_flag is not None):
-                    start_frame = round(
-                        tv.loop_start_flag.pos().x() / upf
-                    )
-                    if frame <= start_frame:
-                        frame = start_frame + 1
-                self.frame = frame
-                self.setPos(frame * upf, 0)
+
+            # Snap to nearest frame, keeping start < end
+            tv = self.timeline_view
+            upf = tv.units_per_frame
+            frame = max(0, round(self.pos().x() / upf))
+            other = tv.loop_end_flag if self._is_start else tv.loop_start_flag
+            if other is not None:
+                other_frame = round(other.pos().x() / upf)
+                frame = min(frame, other_frame - 1) if self._is_start else max(frame, other_frame + 1)
+            self.frame = frame
+            self.setPos(frame * upf, 0)
             event.accept()
 
     class MediaMember(QGraphicsRectItem):  # akin to DraggableMember
@@ -3454,7 +2969,7 @@ class TimelineView(QGraphicsView):
             track_index: int = 0
     ):
             super().__init__()
-            from gui.style import TEXT_COLOR
+            from gui.gui_utils.style import TEXT_COLOR
             color = QColor(TEXT_COLOR)
             color.setAlphaF(0.1)
             self.setBrush(QBrush(color))
@@ -3479,13 +2994,8 @@ class TimelineView(QGraphicsView):
             self.waveform_loader = self.WaveformLazyLoader(self)
             self.thumbnail_loader = self.ThumbnailLazyLoader(self)
 
-            # Set source filepath
-            filepath = member_config.get('browse.path', '')
-            self.set_source_filepath(filepath)
-
-            # Position clip using start_frame
-            ppf = self.timeline_view.units_per_frame
-            self.setPos(self.start_frame * ppf, self.track_index * 60)
+            self.set_source_filepath(member_config.get('browse.path', ''))
+            self.setPos(self.start_frame * self.timeline_view.units_per_frame, self.track_index * TRACK_HEIGHT)
 
             # Transformation attributes for video preview
             self.scale = member_config.get('scale', 1.0)
@@ -3568,43 +3078,65 @@ class TimelineView(QGraphicsView):
 
             return (max(self.in_frame, src_start), min(self.out_frame, src_end))
         
-        def set_out_frame(self, new_out_frame: int):
-            """Set out_frame with the same constraints as drag-resize, and update geometry."""
-            # Media clips can't extend beyond their source duration (images can)
+        def max_out_frame(self):
+            """Media clips can't extend beyond their source duration (images can)."""
             if self.member_type != 'image' and self.filepath and os.path.isfile(self.filepath):
-                new_out_frame = min(self.source_frame_count, new_out_frame)
-            self.out_frame = max(new_out_frame, self.in_frame + 1)
-            self.prepareGeometryChange()
-            self.setRect(0, 0, self.frame_count * self.timeline_view.units_per_frame, 50)
+                return self.source_frame_count
+            return math.inf
+
+        def update_rect(self):
+            """Resize the clip to its frame count."""
+            self.setRect(0, 0, self.frame_count * self.timeline_view.units_per_frame, CLIP_HEIGHT)
+
+        def invalidate_previews(self):
             self.waveform_loader.invalidate_cache()
             self.thumbnail_loader.invalidate_cache()
+
+        def set_out_frame(self, new_out_frame: int):
+            """Set out_frame with the same constraints as drag-resize, and update geometry."""
+            self.out_frame = max(min(self.max_out_frame(), new_out_frame), self.in_frame + 1)
+            self.update_rect()
+            self.invalidate_previews()
 
         def set_source_filepath(self, filepath: str):
             self.filepath = filepath
             self.filename = os.path.basename(self.filepath)
-
-            # Get FPS from project settings
-            fps = self.timeline_view.studio.project_fps
-
-            file_duration = get_media_duration(self.filepath)
-            num_frames = int(file_duration * fps)
-            self.source_frame_count = num_frames
+            studio = self.timeline_view.studio
+            if self.member_type == '3d_camera':
+                from plugins.studio.utils.camera_source import revision
+                from plugins.studio.utils.scene3d import read_scene
+                self.proxy = None
+                self.version = revision(filepath)
+                studio.camera_check.start(800)
+                try:
+                    data = read_scene(filepath)
+                    camera = next(o for o in data['objects'] if o['id'] == self.member_config['camera_id']
+                                  and o['kind'] == 'Camera')
+                    self.member_config['name'] = self.filename + ' · ' + camera['name']
+                    self.source_frame_count = math.ceil(data['frames'] * studio.project_fps / data['fps'])
+                    self.camera_error = False
+                except (OSError, ValueError, StopIteration, KeyError):
+                    self.source_frame_count = self.out_frame or self.in_frame + 1
+                    self.camera_error = True
+                # Keep existing edits intact when a linked scene gets shorter.
+                self.source_frame_count = max(self.source_frame_count, self.out_frame or 0)
+                self.update()
+            else:
+                self.source_frame_count = int(get_media_duration(self.filepath) * studio.project_fps)
 
             if self.out_frame is None:
-                self.out_frame = num_frames
-            elif self.member_type != 'image' and self.out_frame > num_frames:
-                # Media clips can't extend beyond their source (images can)
-                self.out_frame = num_frames
+                self.out_frame = self.source_frame_count
+            else:
+                self.out_frame = min(self.out_frame, self.max_out_frame())
 
-            ppf = self.timeline_view.units_per_frame
-            self.setRect(0, 0, self.frame_count * ppf, 50)
+            self.update_rect()
+            self.invalidate_previews()
 
-            # Invalidate waveform cache when source changes
-            self.waveform_loader.invalidate_cache()
-            self.thumbnail_loader.invalidate_cache()
-
-        def setCentredPos(self, pos):
-            self.setPos(pos.x() - self.boundingRect().width() / 2, pos.y() - self.boundingRect().height() / 2)
+        def effective_volume(self) -> float:
+            """Clip volume scaled by its track's volume, in percent."""
+            tracks = self.timeline_view.studio.track_control_panel.get_config()
+            track_volume = tracks[self.track_index].get('volume', 100) if self.track_index < len(tracks) else 100
+            return self.member_config.get('volume', 100) * track_volume / 100
 
         def itemChange(self, change, value):
             if change == QGraphicsItem.ItemPositionChange:
@@ -3612,21 +3144,18 @@ class TimelineView(QGraphicsView):
 
                 # Snap Y to track rows, clamped to valid range
                 max_track = len(self.timeline_view.tracks) - 1
-                new_y = max(0, min(max_track * 60, round(new_pos.y() / 60) * 60))
-                new_pos.setY(new_y)
+                new_pos.setY(max(0, min(max_track * TRACK_HEIGHT, round(new_pos.y() / TRACK_HEIGHT) * TRACK_HEIGHT)))
 
                 # Lock: prevent horizontal movement
                 if self.is_locked:
                     new_pos.setX(self.pos().x())
                 else:
                     # Snap X to other clips, then constrain to non-negative
-                    snapped_x = self._apply_snapping(max(0, new_pos.x()))
-                    new_pos.setX(snapped_x)
+                    new_pos.setX(self._apply_snapping(max(0, new_pos.x())))
 
                 # Update clip properties (frame-based)
-                ppf = self.timeline_view.units_per_frame
-                self.start_frame = int(new_pos.x() / ppf)
-                self.track_index = int(new_pos.y() / 60)
+                self.start_frame = int(new_pos.x() / self.timeline_view.units_per_frame)
+                self.track_index = int(new_pos.y() / TRACK_HEIGHT)
                 self.timeline_view.update_scene_rect()
 
                 return new_pos
@@ -3635,142 +3164,63 @@ class TimelineView(QGraphicsView):
             return super().itemChange(change, value)
 
         def _apply_snapping(self, x_pos, snap_threshold=15):
-            """Apply horizontal snapping to nearby clip edges."""
-            snap_points = self.timeline_view._get_snap_candidates()
-
-            if not snap_points:
-                return x_pos
-
-            clip_start = x_pos
-            clip_end = x_pos + self.rect().width()
-
-            # Find closest snap point for either clip start or end
-            for snap_point in snap_points:
-                for clip_edge in [clip_start, clip_end]:
-                    distance = abs(clip_edge - snap_point)
-                    if distance < snap_threshold:
+            """Snap the clip's start or end to the first nearby edge of another clip."""
+            for snap_point in self.timeline_view._get_snap_candidates():
+                for clip_edge in (x_pos, x_pos + self.rect().width()):
+                    if abs(clip_edge - snap_point) < snap_threshold:
                         return x_pos + (snap_point - clip_edge)
-
             return x_pos
 
         def get_handle_at(self, pos: QPointF):
-            # Get the bounding rect directly (no proxy)
+            """Left or right resize handle at pos, with a fixed screen-pixel size."""
             rect = self.boundingRect()
-            # Fixed screen-pixel handle size, adjusted for zoom level
-            screen_handle_size = 15
             zoom = self.timeline_view.transform().m11()
-            handle_size = screen_handle_size / zoom if zoom > 0 else screen_handle_size
+            handle_size = 15 / zoom if zoom > 0 else 15
 
-            # Only check for left and right handles (no vertical resizing)
-            on_left = pos.x() - rect.left() < handle_size
-            on_right = rect.right() - pos.x() < handle_size
-
-            if on_left: return self.Left
-            if on_right: return self.Right
+            if pos.x() - rect.left() < handle_size:
+                return self.Left
+            if rect.right() - pos.x() < handle_size:
+                return self.Right
             return self.NoHandle
 
-        def set_cursor_for_handle(self, handle):
-            if handle in (self.Left, self.Right):
-                self.setCursor(Qt.SizeHorCursor)
-            else:
-                self.setCursor(Qt.ArrowCursor)
-
         def mousePressEvent(self, event):
-            handle = self.get_handle_at(event.pos())
-            if self.is_locked:
-                handle = self.NoHandle
+            handle = self.NoHandle if self.is_locked else self.get_handle_at(event.pos())
             if handle != self.NoHandle and self.isSelected():
                 self.is_resizing = True
                 self.current_resize_handle = handle
-                # Store original rect and position separately
-                self.original_rect = self.rect()
-                self.original_pos = self.pos()
-                self.original_mouse_pos = event.scenePos()
+                self._resize_start = (self.pos(), event.scenePos().x(), self.in_frame, self.out_frame)
                 self.setFlag(QGraphicsItem.ItemIsMovable, False)
                 event.accept()
             else:
                 super().mousePressEvent(event)
 
         def mouseMoveEvent(self, event):
-            if self.is_resizing:
-                delta = event.scenePos() - self.original_mouse_pos
-                new_rect = QRectF(self.original_rect)
-                handle = self.current_resize_handle
-                new_pos = QPointF(self.original_pos)
-                ppf = self.timeline_view.units_per_frame
-                fps = self.timeline_view.studio.project_fps
-                min_frames = 1  # Minimum 1 frame
-
-                # # Calculate source frame count (can't extend beyond source duration)
-                # source_frame_count = time_to_frame(self.duration, fps)
-
-                # Store original values (before any position changes trigger itemChange)
-                original_in_frame = getattr(self, '_resize_original_in_frame', self.in_frame)
-                original_out_frame = getattr(self, '_resize_original_out_frame', self.out_frame)
-                if not hasattr(self, '_resize_original_in_frame'):
-                    self._resize_original_in_frame = self.in_frame
-                    self._resize_original_out_frame = self.out_frame
-
-                if handle == self.Left:
-                    # Resizing from left edge - adjusts in_frame
-                    delta_frames = int(delta.x() / ppf)
-                    new_in_frame = original_in_frame + delta_frames
-
-                    # Constrain: can't go below 0 (can't extend before source start)
-                    new_in_frame = max(0, new_in_frame)
-                    # Constrain: must leave at least min_frames visible
-                    new_in_frame = min(new_in_frame, original_out_frame - min_frames)
-
-                    # Calculate actual pixel delta after constraints
-                    actual_delta_frames = new_in_frame - original_in_frame
-                    actual_delta_x = actual_delta_frames * ppf
-
-                    new_rect.setWidth(self.original_rect.width() - actual_delta_x)
-                    new_pos.setX(self.original_pos.x() + actual_delta_x)
-
-                    self.in_frame = new_in_frame
-
-                elif handle == self.Right:
-                    # Resizing from right edge - adjusts out_frame
-                    delta_frames = int(delta.x() / ppf)
-                    new_out_frame = original_out_frame + delta_frames
-
-                    # Constrain: can't exceed source duration (only for clips with media, images can extend)
-                    if self.member_type != 'image' and self.filepath and os.path.isfile(self.filepath):
-                        new_out_frame = min(self.source_frame_count, new_out_frame)
-                    # Constrain: must leave at least min_frames visible
-                    new_out_frame = max(new_out_frame, original_in_frame + min_frames)
-
-                    # Calculate actual pixel delta after constraints
-                    actual_delta_frames = new_out_frame - original_out_frame
-                    actual_delta_x = actual_delta_frames * ppf
-
-                    new_rect.setWidth(self.original_rect.width() + actual_delta_x)
-
-                    self.out_frame = new_out_frame
-
-                # Update position and rect
-                self.prepareGeometryChange()
-                self.setPos(new_pos)
-                self.setRect(new_rect)
-
-                event.accept()
-            else:
+            if not self.is_resizing:
                 super().mouseMoveEvent(event)
+                return
+
+            start_pos, start_mouse_x, in_frame, out_frame = self._resize_start
+            ppf = self.timeline_view.units_per_frame
+            delta_frames = int((event.scenePos().x() - start_mouse_x) / ppf)
+
+            # # Calculate source frame count (can't extend beyond source duration)
+            # source_frame_count = time_to_frame(self.duration, fps)
+
+            if self.current_resize_handle == self.Left:
+                # Can't extend before the source start, and must leave at least 1 frame
+                self.in_frame = min(max(0, in_frame + delta_frames), out_frame - 1)
+                self.setPos(start_pos.x() + (self.in_frame - in_frame) * ppf, start_pos.y())
+            else:
+                self.out_frame = max(min(self.max_out_frame(), out_frame + delta_frames), in_frame + 1)
+            self.update_rect()
+            event.accept()
 
         def mouseReleaseEvent(self, event):
             if self.is_resizing:
                 self.is_resizing = False
                 self.current_resize_handle = self.NoHandle
                 self.setFlag(QGraphicsItem.ItemIsMovable, True)
-                # Clean up temporary resize tracking attributes
-                if hasattr(self, '_resize_original_in_frame'):
-                    del self._resize_original_in_frame
-                if hasattr(self, '_resize_original_out_frame'):
-                    del self._resize_original_out_frame
-                # Invalidate waveform cache since trim points changed
-                self.waveform_loader.invalidate_cache()
-                self.thumbnail_loader.invalidate_cache()
+                self.invalidate_previews()  # trim points changed
                 self.timeline_view.update_scene_rect()
                 event.accept()
             else:
@@ -3796,15 +3246,9 @@ class TimelineView(QGraphicsView):
         # #     self.workflow_settings.update_config()
 
         def hoverMoveEvent(self, event):
-            if self.is_resizing or not self.isSelected():  # or self.workflow_settings.view.mini_view:
-                self.setCursor(Qt.ArrowCursor)
-                super().hoverMoveEvent(event)
-                return
-
-            handle = self.get_handle_at(event.pos())
-            if handle > 0:
-                pass
-            self.set_cursor_for_handle(handle)
+            on_handle = (not self.is_resizing and self.isSelected()  # or self.workflow_settings.view.mini_view:
+                         and self.get_handle_at(event.pos()) != self.NoHandle)
+            self.setCursor(Qt.SizeHorCursor if on_handle else Qt.ArrowCursor)
             super().hoverMoveEvent(event)
 
         def hoverLeaveEvent(self, event):
@@ -3818,29 +3262,45 @@ class TimelineView(QGraphicsView):
             super().paint(painter, option, widget)
             rect = self.rect()
 
-            if self.member_type == 'audio':
+            if self.member_type == '3d_camera':
+                painter.save()
+                painter.setClipRect(rect)
+                painter.setPen(QColor('#ff9977' if self.camera_error else '#77caff'))
+                label = 'Missing scene or camera' if self.camera_error else self.member_config['name']
+                painter.drawText(rect.adjusted(6, 0, 0, 0), Qt.AlignVCenter | Qt.AlignLeft, '3D  ' + label)
+                painter.restore()
+            elif self.member_type == 'audio':
                 # Audio: waveform fills full height
-                self._draw_waveform(painter, rect, full_height=True)
+                self._draw_waveform(painter, rect)
             else:
                 # Video: top half thumbnails, bottom half waveform
-                top_rect = QRectF(rect.x(), rect.y(), rect.width(), rect.height() / 2)
-                bottom_rect = QRectF(rect.x(), rect.y() + rect.height() / 2,
-                                     rect.width(), rect.height() / 2)
-                self._draw_thumbnails(painter, top_rect)
-                self._draw_waveform(painter, bottom_rect, full_height=False)
+                half_height = rect.height() / 2
+                self._draw_thumbnails(painter, QRectF(rect.x(), rect.y(), rect.width(), half_height))
+                self._draw_waveform(painter, QRectF(rect.x(), rect.y() + half_height, rect.width(), half_height))
 
             if self.is_locked:
                 self._draw_lock_indicator(painter, rect)
 
-            from plugins.workflows.utils.gens import get_gen_manager
-            if get_gen_manager().is_clip_unread(self.timeline_view.studio, self.member_id):
+            if system.manager.gens.is_clip_unread(self.timeline_view.studio, self.member_id):
                 self._draw_unread_indicator(painter, rect)
+
+        def mouseDoubleClickEvent(self, event):
+            if self.member_type != '3d_camera':
+                return super().mouseDoubleClickEvent(event)
+            event.accept()
+            timeline = self.timeline_view
+            timeline.studio.preview_panel.stop_playback()
+            offset = timeline.get_playhead_frame() - self.start_frame
+            frame = self.in_frame + (offset if 0 <= offset < self.frame_count else 0)
+            from plugins.studio.utils.scene3d import show_page
+            show_page('three_d').open_file(self.filepath, self.member_config['camera_id'],
+                                           frame / timeline.studio.project_fps)
 
         def _draw_unread_indicator(self, painter, rect):
             """Draw an accent dot in the clip's top-right corner to indicate an
             unseen generation result."""
             painter.save()
-            from gui.style import ACCENT_COLOR_1
+            from gui.gui_utils.style import ACCENT_COLOR_1
             painter.setPen(Qt.NoPen)
             painter.setBrush(QColor(ACCENT_COLOR_1))
             radius = 4
@@ -3853,7 +3313,7 @@ class TimelineView(QGraphicsView):
         def _draw_lock_indicator(self, painter, rect):
             """Draw a white line at the bottom of the clip to indicate lock."""
             painter.save()
-            from gui.style import TEXT_COLOR
+            from gui.gui_utils.style import TEXT_COLOR
             lock_color = QColor(TEXT_COLOR)
             lock_color.setAlphaF(0.6)
             painter.setPen(QPen(lock_color, 1))
@@ -3861,117 +3321,67 @@ class TimelineView(QGraphicsView):
             painter.drawLine(QPointF(rect.left(), y), QPointF(rect.right(), y))
             painter.restore()
 
-        def _draw_waveform(self, painter, rect, full_height=True):
+        def _draw_waveform(self, painter, rect):
             """Draw waveform visualization in the given rect using lazy-loaded data."""
-            # Get visible waveform data from the lazy loader
             waveform_result = self.waveform_loader.get_visible_waveform()
-            if waveform_result is None:
+            if not waveform_result or not waveform_result[0]:
                 return
-
             waveform_data, start_frame, end_frame = waveform_result
-            if not waveform_data:
-                return
-
-            num_samples = len(waveform_data)
-            if num_samples == 0:
-                return
 
             painter.save()
             painter.setRenderHint(QPainter.Antialiasing)
             painter.setClipRect(rect)
 
-            units_per_frame = self.timeline_view.units_per_frame
-
-            # Calculate the x position where this waveform data starts (in clip-local coordinates)
-            # start_frame is in source media coordinates, convert to clip-local
-            clip_local_start_frame = start_frame - self.in_frame
-            clip_local_end_frame = end_frame - self.in_frame
-
-            # Width of the waveform region
-            waveform_width = (clip_local_end_frame - clip_local_start_frame) * units_per_frame
-            sample_width = waveform_width / num_samples if num_samples > 0 else 1
-
-            # X offset within the clip rect
-            x_start = rect.x() + clip_local_start_frame * units_per_frame
-
+            # The data spans source frames start..end; place it in clip-local coordinates
+            upf = self.timeline_view.units_per_frame
+            x_start = rect.x() + (start_frame - self.in_frame) * upf
+            waveform_width = (end_frame - start_frame) * upf
+            sample_width = waveform_width / len(waveform_data)
             center_y = rect.y() + rect.height() / 2
             max_amplitude = rect.height() * 0.4
 
-            # Build waveform path
+            # Upper half left to right, then the mirrored lower half back
             path = QPainterPath()
             path.moveTo(x_start, center_y)
-
-            # Draw upper half of waveform
             for i, peak in enumerate(waveform_data):
-                x = x_start + i * sample_width
-                y = center_y - peak * max_amplitude
-                path.lineTo(x, y)
-
+                path.lineTo(x_start + i * sample_width, center_y - peak * max_amplitude)
             path.lineTo(x_start + waveform_width, center_y)
-
-            # Draw lower half of waveform (mirrored)
-            for i in range(num_samples - 1, -1, -1):
-                peak = waveform_data[i]
-                x = x_start + i * sample_width
-                y = center_y + peak * max_amplitude
-                path.lineTo(x, y)
-
+            for i in reversed(range(len(waveform_data))):
+                path.lineTo(x_start + i * sample_width, center_y + waveform_data[i] * max_amplitude)
             path.closeSubpath()
 
-            from gui.style import TEXT_COLOR, PRIMARY_COLOR
-            q_text_color = QColor(TEXT_COLOR)
-            q_primary_color = QColor(PRIMARY_COLOR)
-            TEXT_COLOR_RED = q_text_color.red()
-            TEXT_COLOR_GREEN = q_text_color.green()
-            TEXT_COLOR_BLUE = q_text_color.blue()
-            PRIMARY_COLOR_RED = q_primary_color.red()
-            PRIMARY_COLOR_GREEN = q_primary_color.green()
-            PRIMARY_COLOR_BLUE = q_primary_color.blue()
-            MIDWAY_TEXT_AND_PRIMARY_COLOR = QColor(
-                (TEXT_COLOR_RED + PRIMARY_COLOR_RED) / 2,
-                (TEXT_COLOR_GREEN + PRIMARY_COLOR_GREEN) / 2,
-                (TEXT_COLOR_BLUE + PRIMARY_COLOR_BLUE) / 2
+            from gui.gui_utils.style import TEXT_COLOR, PRIMARY_COLOR
+            text_color = QColor(TEXT_COLOR)
+            primary_color = QColor(PRIMARY_COLOR)
+            midway_color = QColor(
+                (text_color.red() + primary_color.red()) // 2,
+                (text_color.green() + primary_color.green()) // 2,
+                (text_color.blue() + primary_color.blue()) // 2,
             )
 
-            # Get volume and calculate alpha/green tint
-            clip_volume = self.member_config.get('volume', 100)
-            clip_track = self.timeline_view.studio.track_control_panel.get_config()[self.track_index]
-            track_volume = clip_track.get('volume', 100)
-            volume = (clip_volume * track_volume) / 100.0
-
-            if volume < 100:
-                # Reduce alpha: 0% volume = fully transparent, 100% = full opacity
-                alpha = volume / 100.0
-            else:
-                alpha = 1.0
-
-            if volume > 100:
-                # Tint green: 100% = no tint, 200% = full green tint
-                green_factor = (volume - 100) / 100.0  # 0 to 1
-            else:
-                green_factor = 0.0
+            # Below 100% volume fades the waveform out, above 100% tints it
+            # green (200% = full tint)
+            volume = self.effective_volume()
+            alpha = min(volume, 100) / 100.0
+            green_factor = max(volume - 100, 0) / 100.0
 
             def apply_volume_color(color):
-                """Apply alpha and green tint based on volume."""
-                r, g, b = color.red(), color.green(), color.blue()
-                # Add green tint
-                if green_factor > 0:
-                    g = min(255, int(g + (255 - g) * green_factor * 0.6))
-                result = QColor(r, g, b)
+                g = min(255, int(color.green() + (255 - color.green()) * green_factor * 0.6))
+                result = QColor(color.red(), g, color.blue())
                 result.setAlphaF(alpha)
                 return result
 
             # Draw center line
-            center_line_color = apply_volume_color(QColor(MIDWAY_TEXT_AND_PRIMARY_COLOR))
+            center_line_color = apply_volume_color(midway_color)
             center_line_color.setAlphaF(max(alpha, 0.4))
             painter.setPen(QPen(center_line_color, 1))
             painter.drawLine(QPointF(rect.x(), center_y), QPointF(rect.x() + rect.width(), center_y))
 
             # Fill with gradient (with volume-based coloring)
             gradient = QLinearGradient(0, center_y - max_amplitude, 0, center_y + max_amplitude)
-            gradient.setColorAt(0, apply_volume_color(QColor(TEXT_COLOR)))
-            gradient.setColorAt(0.5, apply_volume_color(MIDWAY_TEXT_AND_PRIMARY_COLOR))
-            gradient.setColorAt(1, apply_volume_color(QColor(TEXT_COLOR)))
+            gradient.setColorAt(0, apply_volume_color(text_color))
+            gradient.setColorAt(0.5, apply_volume_color(midway_color))
+            gradient.setColorAt(1, apply_volume_color(text_color))
 
             painter.setPen(Qt.NoPen)
             painter.setBrush(QBrush(gradient))
@@ -3982,81 +3392,61 @@ class TimelineView(QGraphicsView):
         def _draw_thumbnails(self, painter, rect):
             """Draw video thumbnails in the given rect using lazy-loaded previews."""
             thumbnail_result = self.thumbnail_loader.get_visible_previews()
-            if thumbnail_result is None:
+            if not thumbnail_result or not thumbnail_result[0]:
                 return
-
-            preview_cache, range_start, range_end, frame_stride = thumbnail_result
-            if not preview_cache:
-                return
+            preview_cache, _, _, frame_stride = thumbnail_result
 
             painter.save()
             painter.setClipRect(rect)
 
+            # Each thumbnail is stretched over the frame_stride frames it represents
             upf = self.timeline_view.units_per_frame
-            # Each thumbnail spans frame_stride frames = frame_stride * upf scene units
-            thumb_scene_width = frame_stride * upf
-
             for frame_num, pixmap in preview_cache.items():
-                # Convert source frame to clip-local position
-                clip_local_frame = frame_num - self.in_frame
-                x = rect.x() + clip_local_frame * upf
-
-                # Scale thumbnail to fit the scene width it represents
-                target_rect = QRectF(x, rect.y(), thumb_scene_width, pixmap.height())
-                painter.drawPixmap(target_rect.toRect(), pixmap)
+                x = rect.x() + (frame_num - self.in_frame) * upf
+                painter.drawPixmap(QRectF(x, rect.y(), frame_stride * upf, pixmap.height()).toRect(), pixmap)
 
             painter.restore()
 
         class WaveformLazyLoader:
             """Lazy loads waveform data for visible portions."""
             SAMPLES_PER_FRAME = 4
+            MAX_DISPLAY_SAMPLES = 2000
 
             def __init__(self, media_member):
                 self.member = media_member
-                # Waveform cache
                 self._waveform_range = None  # (start_frame, end_frame)
                 self._waveform_data = None   # waveform list
                 self._waveform_loading = False
+                self._generation = 0  # bumped on invalidate, so stale loads are dropped
 
             def get_visible_waveform(self):
                 """Returns (waveform_data, start_frame, end_frame) or None if off-screen."""
                 visible = self.member.calculate_visible_frames()
                 if visible is None:
                     return None
-
                 start, end = visible
 
-                # Check if cache covers the visible region
-                cache_valid = False
-                if self._waveform_range and self._waveform_data:
-                    cs, ce = self._waveform_range
-                    if cs <= start and ce >= end:
-                        cache_valid = True
-
                 # Trigger async load if cache doesn't cover visible region
-                if not cache_valid and not self._waveform_loading:
+                cached = self._waveform_range and self._waveform_data
+                covered = cached and self._waveform_range[0] <= start and self._waveform_range[1] >= end
+                if not covered and not self._waveform_loading:
                     self._waveform_loading = True
-                    asyncio.ensure_future(self._load_waveform(start, end))
+                    asyncio.ensure_future(self._load_waveform(start, end, self._generation))
 
                 # Return cached data if available (even if stale, while loading)
-                if self._waveform_range and self._waveform_data:
-                    display_data = self._get_display_samples()
-                    return (display_data, self._waveform_range[0], self._waveform_range[1])
-
+                if cached:
+                    return (self._get_display_samples(), *self._waveform_range)
                 return None
 
             def _get_display_samples(self):
-                """Return cached data, interpolated to max MAX_DISPLAY_SAMPLES."""
+                """Return cached data, interpolated to at most MAX_DISPLAY_SAMPLES."""
                 num_samples = len(self._waveform_data)
-                MAX_DISPLAY_SAMPLES = 2000
-                if num_samples <= MAX_DISPLAY_SAMPLES:
+                if num_samples <= self.MAX_DISPLAY_SAMPLES:
                     return self._waveform_data
+                indices = np.linspace(0, num_samples - 1, self.MAX_DISPLAY_SAMPLES)
+                return np.interp(indices, np.arange(num_samples), self._waveform_data).tolist()
 
-                # Interpolate to max samples
-                indices = np.linspace(0, num_samples - 1, MAX_DISPLAY_SAMPLES)
-                return list(np.interp(indices, np.arange(num_samples), self._waveform_data))
-
-            async def _load_waveform(self, start_frame, end_frame):
+            async def _load_waveform(self, start_frame, end_frame, generation):
                 """Extract waveform for frame range using ffmpeg fast seeking."""
                 member = self.member
                 filepath = member.filepath
@@ -4064,14 +3454,11 @@ class TimelineView(QGraphicsView):
 
                 def _extract():
                     try:
-                        start_time = start_frame / fps
-                        duration = (end_frame - start_frame) / fps
-
                         # Use ffmpeg with fast seeking (-ss before -i)
                         cmd = [
-                            get_ffmpeg_exe(), '-ss', str(start_time),
+                            get_ffmpeg_exe(), '-ss', str(start_frame / fps),
                             '-i', filepath,
-                            '-t', str(duration),
+                            '-t', str((end_frame - start_frame) / fps),
                             '-vn',  # No video
                             '-ac', '1',  # Mono
                             '-ar', '8000',  # Low sample rate (enough for waveform)
@@ -4083,35 +3470,23 @@ class TimelineView(QGraphicsView):
                         if result.returncode != 0:
                             return []
 
-                        # Convert raw PCM to numpy array
-                        audio = np.frombuffer(result.stdout, dtype=np.int16).astype(np.float32)
-                        audio /= 32768.0  # Normalize to -1..1
-
+                        audio = np.abs(np.frombuffer(result.stdout, dtype=np.int16).astype(np.float32))
                         if len(audio) == 0:
                             return []
 
-                        # Downsample to target resolution
+                        # Peak of each chunk, downsampled to the target resolution and normalized
                         num_samples = (end_frame - start_frame) * self.SAMPLES_PER_FRAME
                         chunk_size = max(1, len(audio) // num_samples)
-
-                        waveform = []
-                        for i in range(0, len(audio), chunk_size):
-                            chunk = audio[i:i + chunk_size]
-                            if len(chunk) > 0:
-                                waveform.append(float(np.max(np.abs(chunk))))
-
-                        # Normalize
-                        if waveform:
-                            max_peak = max(waveform)
-                            if max_peak > 0:
-                                waveform = [p / max_peak for p in waveform]
-
-                        return waveform
+                        peaks = np.maximum.reduceat(audio, np.arange(0, len(audio), chunk_size))
+                        max_peak = peaks.max()
+                        return (peaks / max_peak if max_peak > 0 else peaks).tolist()
                     except Exception as e:
                         print(f"Error extracting waveform: {e}")
                         return []
 
                 waveform = await asyncio.to_thread(_extract)
+                if generation != self._generation:
+                    return
                 self._waveform_loading = False
 
                 if waveform:
@@ -4124,6 +3499,7 @@ class TimelineView(QGraphicsView):
                 self._waveform_range = None
                 self._waveform_data = None
                 self._waveform_loading = False
+                self._generation += 1
 
         class ThumbnailLazyLoader:
             """Lazy loads video preview data for visible portions."""
@@ -4151,114 +3527,82 @@ class TimelineView(QGraphicsView):
                 preview_dict maps frame numbers to thumbnails.
                 frame_stride: number of source frames each thumbnail represents.
                 """
-                # Skip audio clips
                 if self.member.member_type == 'audio':
                     return None
 
-                # Fixed thumbnail height: half the clip height minus padding
-                thumb_height = int(self.member.rect().height() / 2) - 2
-
-                # Fixed thumbnail width: based on video aspect ratio (default 16:9)
-                ar = self.aspect_ratio if self.aspect_ratio else 16 / 9
-                thumb_width = int(thumb_height * ar)
-
-
-                # Get visible frames
                 visible_frames = self.member.calculate_visible_frames()
                 if visible_frames is None:
                     return None
-
-                # Calculate frame stride for thumbnail extraction
                 start_frame, end_frame = visible_frames
                 frame_span = end_frame - start_frame
+
+                # Thumbnails are half the clip height (minus padding), at the
+                # video's aspect ratio (default 16:9). Fit as many as the
+                # on-screen width of the visible span allows.
+                thumb_height = int(self.member.rect().height() / 2) - 2
+                thumb_width = int(thumb_height * (self.aspect_ratio or 16 / 9))
                 timeline = self.member.timeline_view
-                upf = timeline.units_per_frame
-                frame_span_in_units = frame_span * upf
                 vp_rect = timeline.viewport().rect()
-                scene_rect = timeline.mapToScene(vp_rect).boundingRect()
-                pixels_per_unit = vp_rect.width() / scene_rect.width()
-                visible_frame_span_in_screen = frame_span_in_units * pixels_per_unit
-                # Number of thumbnails that fit in visible area
-                num_thumbnails = max(1, int(visible_frame_span_in_screen / thumb_width))
+                pixels_per_unit = vp_rect.width() / timeline.mapToScene(vp_rect).boundingRect().width()
+                visible_span_in_screen = frame_span * timeline.units_per_frame * pixels_per_unit
+                num_thumbnails = max(1, int(visible_span_in_screen / thumb_width))
                 # Frame stride: how many frames each thumbnail represents
                 frame_stride = max(1, int(frame_span / num_thumbnails))
                 # num_thumbnails += 1
 
-                # Check cache validity
                 cache_valid = False
                 zoom_changed = False
                 if self._preview_range is not None:
                     cs, ce, _ = self._preview_range
-                    cached_frame_span = ce - cs
-                    if cached_frame_span != frame_span:
+                    if ce - cs != frame_span:
                         zoom_changed = True
                     elif cs <= start_frame and ce >= end_frame:
                         cache_valid = True
 
-                # Move cache to stale if zoom level changed
+                # Keep showing the old zoom level's thumbnails while the new ones load
                 if zoom_changed:
-                    if self._preview_cache and self._preview_range:
+                    if self._preview_cache:
                         self._stale_cache = self._preview_cache
                         self._stale_range = self._preview_range
                     self._preview_cache = {}
                     self._preview_range = None
 
-                # Overscan: load 300% extra on each side for pan
-                overscan = frame_span * 3
-                member = self.member
-                load_start = max(
-                    member.in_frame, start_frame - overscan)
-                load_end = min(
-                    member.out_frame, end_frame + overscan)
-
-                # Trigger debounced async load if needed
+                # Trigger debounced async load if needed, with 300% overscan on each side for panning
                 if not cache_valid and not self._preview_loading:
+                    overscan = frame_span * 3
                     self._pending_load_args = (
-                        load_start, load_end,
+                        max(self.member.in_frame, start_frame - overscan),
+                        min(self.member.out_frame, end_frame + overscan),
                         frame_stride, thumb_height,
                     )
                     self._load_generation += 1
                     gen = self._load_generation
-                    debounce = 150 if zoom_changed else 50
-                    QTimer.singleShot(
-                        debounce,
-                        lambda g=gen: self._on_debounce_fire(g),
-                    )
+                    QTimer.singleShot(150 if zoom_changed else 50, lambda g=gen: self._on_debounce_fire(g))
 
-                # Return fresh cache if available
+                # Return fresh cache if available, falling back to stale cache while loading
                 if self._preview_cache and self._preview_range:
-                    return (self._preview_cache, self._preview_range[0],
-                            self._preview_range[1], self._preview_range[2])
-
-                # Fall back to stale cache while loading
+                    return (self._preview_cache, *self._preview_range)
                 if self._stale_cache and self._stale_range:
-                    return (self._stale_cache, self._stale_range[0],
-                            self._stale_range[1], self._stale_range[2])
-
+                    return (self._stale_cache, *self._stale_range)
                 return None
 
             def _on_debounce_fire(self, generation):
                 """Fire load only if this is still the latest request."""
-                if generation != self._load_generation:
-                    return
-                if self._preview_loading:
-                    return
                 args = self._pending_load_args
-                if args is None:
+                if generation != self._load_generation or self._preview_loading or args is None:
                     return
                 self._pending_load_args = None
                 self._preview_loading = True
-                asyncio.ensure_future(self._load_previews(*args))
+                asyncio.ensure_future(self._load_previews(*args, generation))
 
-            async def _load_previews(self, start_frame, end_frame, frame_stride, thumb_height):
+            async def _load_previews(self, start_frame, end_frame, frame_stride, thumb_height, generation):
                 """Extract video previews for the visible frame range.
 
                 frame_stride: number of source frames each thumbnail represents.
                 Uses a global semaphore to limit concurrent ffmpeg processes,
                 and a disk cache to avoid re-extracting known frames.
                 """
-                sem = _get_thumbnail_semaphore()
-                async with sem:
+                async with _get_thumbnail_semaphore():
                     # Early exit if a newer load was requested while waiting
                     if self._pending_load_args is not None:
                         self._preview_loading = False
@@ -4270,132 +3614,79 @@ class TimelineView(QGraphicsView):
 
                     def _extract():
                         try:
-                            previews = {}
-                            ar = None
+                            expected_frames = list(range(start_frame, end_frame, frame_stride))
                             cache_dir = _get_thumbnail_cache_dir()
 
-                            # Calculate expected frame numbers
-                            expected_frames = list(range(
-                                start_frame, end_frame, frame_stride))
-                            if not expected_frames:
-                                return {}, None
+                            def cache_path(frame_num):
+                                return os.path.join(cache_dir, _thumb_cache_key(filepath, frame_num, thumb_height))
 
-                            # Check disk cache for already-extracted frames
-                            uncached_frames = []
+                            # Load already-extracted frames from the disk cache
+                            previews = {}
                             for fn in expected_frames:
-                                key = _thumb_cache_key(
-                                    filepath, fn, thumb_height)
-                                cache_path = os.path.join(cache_dir, key)
-                                if os.path.exists(cache_path):
-                                    pixmap = QImage(cache_path)
-                                    if not pixmap.isNull():
-                                        previews[fn] = pixmap
-                                        if ar is None:
-                                            ar = (pixmap.width()
-                                                  / pixmap.height())
-                                        continue
-                                uncached_frames.append(fn)
+                                if os.path.exists(cache_path(fn)):
+                                    image = QImage(cache_path(fn))
+                                    if not image.isNull():
+                                        previews[fn] = image
+                            if len(previews) == len(expected_frames):
+                                return previews
 
-                            # All frames found in disk cache
-                            if not uncached_frames:
-                                return previews, ar
-
-                            start_time = start_frame / fps
-                            end_time = end_frame / fps
-                            duration = end_time - start_time
-
-                            output_fps = fps / frame_stride
-                            vf = f'fps={output_fps},scale=-1:{thumb_height}'
-
-                            cmd = [
-                                get_ffmpeg_exe(),
-                                '-ss', str(start_time),
-                            ]
+                            cmd = [get_ffmpeg_exe(), '-ss', str(start_frame / fps)]
                             if frame_stride >= 30:
                                 cmd.extend(['-skip_frame', 'nokey'])
                             cmd.extend([
                                 '-i', filepath,
-                                '-t', str(duration),
-                                '-vf', vf,
+                                '-t', str((end_frame - start_frame) / fps),
+                                '-vf', f'fps={fps / frame_stride},scale=-1:{thumb_height}',
                                 '-f', 'image2pipe',
                                 '-vcodec', 'mjpeg',
                                 '-q:v', '5',
                                 '-loglevel', 'error',
                                 'pipe:1'
                             ])
-                            result = subprocess.run(
-                                cmd, capture_output=True)
+                            result = subprocess.run(cmd, capture_output=True)
                             if result.returncode != 0 or not result.stdout:
-                                return previews, ar
+                                return previews
 
-                            # Parse concatenated JPEG images
+                            # Split the concatenated JPEGs at their start markers
                             data = result.stdout
-                            jpeg_start_marker = b'\xff\xd8\xff'
-                            jpeg_end_marker = b'\xff\xd9'
+                            starts = []
+                            idx = data.find(b'\xff\xd8\xff')
+                            while idx != -1:
+                                starts.append(idx)
+                                idx = data.find(b'\xff\xd8\xff', idx + 1)
+                            ends = starts[1:] + [len(data)]
 
-                            positions = []
-                            pos = 0
-                            while True:
-                                idx = data.find(jpeg_start_marker, pos)
-                                if idx == -1:
-                                    break
-                                positions.append(idx)
-                                pos = idx + 1
-
-                            for i, sp in enumerate(positions):
-                                if i >= len(expected_frames):
-                                    break
-                                fn = expected_frames[i]
-                                # Skip frames already loaded from disk
+                            for fn, start, end in zip(expected_frames, starts, ends):
                                 if fn in previews:
                                     continue
-                                em = data.find(jpeg_end_marker, sp)
-                                if em == -1:
-                                    ep = len(data)
-                                else:
-                                    ep = em + 2
-                                jpeg_data = data[sp:ep]
+                                image = QImage()
+                                image.loadFromData(data[start:end])
+                                if not image.isNull():
+                                    previews[fn] = image
+                                    image.save(cache_path(fn), 'JPEG', 85)
 
-                                pixmap = QImage()
-                                pixmap.loadFromData(jpeg_data)
-                                if not pixmap.isNull():
-                                    previews[fn] = pixmap
-                                    if ar is None:
-                                        ar = (pixmap.width()
-                                              / pixmap.height())
-                                    # Write to disk cache
-                                    key = _thumb_cache_key(
-                                        filepath, fn, thumb_height)
-                                    cache_path = os.path.join(
-                                        cache_dir, key)
-                                    try:
-                                        pixmap.save(cache_path, 'JPEG', 85)
-                                    except Exception:
-                                        pass
-
-                            return previews, ar
+                            return previews
                         except Exception as e:
                             print(f"Error extracting thumbnails: {e}")
-                            return {}, None
+                            return {}
 
-                    previews, ar = await asyncio.to_thread(_extract)
-                    previews = {fn: QPixmap.fromImage(img) for fn, img in previews.items()}
+                    images = await asyncio.to_thread(_extract)
+                    if generation != self._load_generation:
+                        return  # invalidated while loading
                     self._preview_loading = False
 
-                    if previews:
+                    if images:
+                        previews = {fn: QPixmap.fromImage(img) for fn, img in images.items()}
                         # Merge if stride matches existing cache
-                        if (self._preview_range
-                                and self._preview_range[2]
-                                == frame_stride):
+                        if self._preview_range and self._preview_range[2] == frame_stride:
                             self._preview_cache.update(previews)
                         else:
                             self._preview_cache = previews
-                        self._preview_range = (
-                            start_frame, end_frame, frame_stride)
+                        self._preview_range = (start_frame, end_frame, frame_stride)
                         self._stale_cache = {}
                         self._stale_range = None
-                        if ar:
-                            self.aspect_ratio = ar
+                        first = next(iter(images.values()))
+                        self.aspect_ratio = first.width() / first.height()
                         member.update()
 
             def invalidate_cache(self):
@@ -4457,27 +3748,17 @@ class MemberConfigWidget(ConfigWidget):  # todo dedupe
 
         studio.update_config()
 
-    def display_member(self, **kwargs):
+    def display_member(self, member):
         clear_layout(self.layout, skip_count=1)
-        member_type = kwargs.get('member_type', None)  # member.member_type)
-        member_config = kwargs.get('member_config', None)  # , member.member_config)
-        member_id = kwargs.get('member_id', None)  # , member.id)
-        member = kwargs.get('member', None)  # member.member_type
-        if member:
-            member_type = member.member_type
-            member_config = member.member_config
-            member_id = member.member_id
+        member_settings_class = get_member_settings_class(member.member_type)
 
-        member_settings_class = get_member_settings_class(member_type)
-        
         self.member_header_widget.setVisible(member_settings_class is not None)
         if not member_settings_class:
             return
-        
-        kwargs = {}
-        self.config_widget = member_settings_class(self, **kwargs)
-        self.config_widget.member_id = member_id
-        self.rebuild_member(config=member_config)
+
+        self.config_widget = member_settings_class(self)
+        self.config_widget.member_id = member.member_id
+        self.rebuild_member(config=member.member_config)
 
         self.show()
 
@@ -4542,10 +3823,7 @@ class TrackControlPanel(ConfigWidget):
         return [track_control.get_config() for track_control in self.track_controls]
 
     def on_add_track(self):
-        """Add a new track"""
-        track_index = len(self.studio.timeline.tracks)
-        track_config = {}
-        self.studio.timeline.tracks.append(track_config)
+        self.studio.timeline.tracks.append({})
         self.studio.load()
     
     def remove_track(self, track_index):
@@ -4586,7 +3864,8 @@ class TrackControlPanel(ConfigWidget):
                 #     'row_key': 0,
                 # },
                 {
-                    'text': '⋮',
+                    'text': '',
+                    'icon_path': ':/resources/icon-dots.png',
                     'type': 'button',
                     'target': self.show_options_context_menu, # partial(parent.remove_track, self.track_index),
                     'label_position': None,
@@ -4634,60 +3913,49 @@ class TrackControlPanel(ConfigWidget):
                     clip.update()
 
         def show_options_context_menu(self):
-            """Show options context menu"""
-            menu = self.TrackContextMenu(self)
-            menu.show_popup_menu()
-    
-        class TrackContextMenu(CustomMenu):
-            def __init__(self, parent):
-                super().__init__(parent)
-                self.schema = [
-                    {
-                        'text': 'Delete Track',
-                        'target': partial(parent.parent.remove_track, parent.track_index)
-                    },
-                    # {
-                    #     'text': ' Track',
-                    # }
-                ]
+            CustomMenu(parent=self, schema=[
+                {
+                    'text': 'Delete Track',
+                    'target': partial(self.parent.remove_track, self.track_index)
+                },
+                # {
+                #     'text': ' Track',
+                # }
+            ]).show_popup_menu()
 
 class PreviewClipItem(QGraphicsPixmapItem):
     """
     A transformable graphics item for the video preview.
     Wraps the video frame and provides handles for moving, resizing, and rotating.
     """
-    # Handle constants
-    NoHandle = 0
-    TopLeft = 1
-    TopRight = 2
-    BottomLeft = 3
-    BottomRight = 4
+    NoHandle, TopLeft, TopRight, BottomLeft, BottomRight = range(5)
+    OPPOSITE_CORNER = {
+        TopLeft: QRectF.bottomRight,
+        TopRight: QRectF.bottomLeft,
+        BottomLeft: QRectF.topRight,
+        BottomRight: QRectF.topLeft,
+    }
 
-    def __init__(self, media_member, parent=None):
-        super().__init__(parent)
-        self.preview_panel = self._get_preview_panel()
+    def __init__(self, preview_panel, media_member):
+        super().__init__()
+        self.preview_panel = preview_panel
         self.media_member = media_member
+        self.camera_rect = QRectF()
         self.setFlags(QGraphicsItem.ItemIsMovable | QGraphicsItem.ItemIsSelectable | QGraphicsItem.ItemSendsGeometryChanges)
         self.setAcceptHoverEvents(True)
         self.setShapeMode(QGraphicsPixmapItem.BoundingRectShape)
 
-        # Visual settings
-        from gui.style import TEXT_COLOR, PRIMARY_COLOR
+        from gui.gui_utils.style import TEXT_COLOR, PRIMARY_COLOR
         self.handle_size = 10
         self.handle_brush = QBrush(QColor(TEXT_COLOR))
         self.handle_pen = QPen(QColor(PRIMARY_COLOR), 1)
 
-        # State
         self.is_resizing = False
         self.is_rotating = False
-        self.current_handle = self.NoHandle
         self.start_mouse_pos = QPointF()
-        self.start_geometry = QRectF()
         self.start_rotation = 0.0
         self.start_scale = 1.0
-        self.start_pos = QPointF()
 
-        # Initialize transform from member
         self.update_from_member()
 
     def update_from_member(self):
@@ -4704,255 +3972,168 @@ class PreviewClipItem(QGraphicsPixmapItem):
         self.setTransformOriginPoint(rect.center())
 
     def set_pixmap(self, pixmap):
+        if self.media_member.member_type == '3d_camera':
+            studio = self.preview_panel.studio
+            rect = QRectF(0, 0, studio.project_width, studio.project_height)
+            if self.camera_rect != rect:
+                self.prepareGeometryChange()
+                self.camera_rect = rect
         self.setPixmap(pixmap)
         self.update_transform_origin()
 
     def boundingRect(self):
-        base = super().boundingRect()
+        base = self.content_rect()
         if base.isEmpty():
             return base
         margin = self.handle_size
         return base.adjusted(-margin, -margin, margin, margin)
 
     def content_rect(self):
-        pm = self.pixmap()
-        if pm and not pm.isNull():
-            return QRectF(0, 0, pm.width(), pm.height())
-        return QRectF()
+        return self.camera_rect if not self.camera_rect.isEmpty() else super().boundingRect()
 
-    def _get_preview_panel(self):
-        """Get the VideoPreviewPanel from the scene."""
-        scene = self.scene()
-        if not scene:
-            return None
-        for view in scene.views():
-            if view.parent() and isinstance(view.parent(), VideoPreviewPanel):
-                return view.parent()
-        return None
+    def shape(self):
+        if self.camera_rect.isEmpty():
+            return super().shape()
+        path = QPainterPath()
+        path.addRect(self.camera_rect)
+        return path
 
-    def _get_canvas_rect_local(self):
-        """Get canvas rect in local coordinates."""
-        scene = self.scene()
-        if not scene:
-            return None
-        for item in scene.items():
-            if isinstance(item, QGraphicsRectItem) and item.zValue() == -100:
-                return self.mapRectFromScene(item.rect())
-        return None
+    def _store(self, **values):
+        """Set transform values (pos_x, scale, ...) on the clip and its member config."""
+        for key, value in values.items():
+            setattr(self.media_member, key, value)
+            self.media_member.member_config[key] = value
+
+    def _handle_rects(self):
+        """(handle, rect) for each corner handle, in local coordinates."""
+        rect = self.content_rect()
+        hs = self.handle_size
+        return [
+            (handle, QRectF(pt.x() - hs / 2, pt.y() - hs / 2, hs, hs))
+            for handle, pt in (
+                (self.TopLeft, rect.topLeft()),
+                (self.TopRight, rect.topRight()),
+                (self.BottomLeft, rect.bottomLeft()),
+                (self.BottomRight, rect.bottomRight()),
+            )
+        ]
 
     def paint(self, painter, option, widget):
         pm = self.pixmap()
         if not pm or pm.isNull():
             return
 
-        canvas_local = self._get_canvas_rect_local()
         content = self.content_rect()
+        inside = self.mapRectFromScene(self.preview_panel.canvas_rect.rect()).intersected(content)
 
-        if canvas_local:
-            painter.save()
-            # Draw outside canvas at 10% opacity
-            outside_path = QPainterPath()
-            outside_path.addRect(content)
-            inside_path = QPainterPath()
-            inside_path.addRect(canvas_local.intersected(content))
-            outside_path = outside_path.subtracted(inside_path)
-
-            painter.setClipPath(outside_path)
+        painter.save()
+        if inside != content:
+            # Only construct a clipping path when the item extends off canvas.
+            outside = QPainterPath()
+            outside.addRect(content)
+            outside.addRect(inside)
+            painter.setClipPath(outside, Qt.IntersectClip)
             painter.setOpacity(0.1)
-            super().paint(painter, option, widget)
-
-            # Draw inside canvas at full opacity
-            painter.setClipRect(canvas_local.intersected(content))
-            painter.setOpacity(1.0)
-            super().paint(painter, option, widget)
+            painter.drawPixmap(content, pm, QRectF(pm.rect()))
             painter.restore()
-        else:
-            super().paint(painter, option, widget)
+            painter.save()
+            painter.setClipRect(inside, Qt.IntersectClip)
+        painter.drawPixmap(content, pm, QRectF(pm.rect()))
+        painter.restore()
 
-        # Draw selection UI if selected
+        # Draw selection border and corner handles
         if self.isSelected():
-            rect = content
-
-            # Draw border
             # painter.setPen(self.border_pen)
             painter.setBrush(Qt.NoBrush)
-            painter.drawRect(rect)
+            painter.drawRect(content)
 
-            # Draw handles
             painter.setPen(self.handle_pen)
             painter.setBrush(self.handle_brush)
-
-            # Corners
-            handles = [
-                (rect.topLeft(), self.TopLeft),
-                (rect.topRight(), self.TopRight),
-                (rect.bottomLeft(), self.BottomLeft),
-                (rect.bottomRight(), self.BottomRight)
-            ]
-
-            hs = self.handle_size
-            hs2 = hs / 2
-
-            for pt, _ in handles:
-                painter.drawRect(QRectF(pt.x() - hs2, pt.y() - hs2, hs, hs))
+            for _, rect in self._handle_rects():
+                painter.drawRect(rect)
 
             # Rotation handle removed
 
     def get_handle_at(self, pos):
-        if not self.isSelected():
-            return self.NoHandle
-            
-        rect = self.content_rect()
-        hs = self.handle_size
-        hs2 = hs / 2
-        
-        # Check corners
-        corners = [
-            (rect.topLeft(), self.TopLeft),
-            (rect.topRight(), self.TopRight),
-            (rect.bottomLeft(), self.BottomLeft),
-            (rect.bottomRight(), self.BottomRight)
-        ]
-        
-        for pt, handle in corners:
-            handle_rect = QRectF(pt.x() - hs2, pt.y() - hs2, hs, hs)
-            if handle_rect.contains(pos):
-                return handle
-
+        if self.isSelected():
+            for handle, rect in self._handle_rects():
+                if rect.contains(pos):
+                    return handle
         return self.NoHandle
 
     def mousePressEvent(self, event):
-        handle = self.get_handle_at(event.pos())
-        
-        # Check for Ctrl+Drag rotation
+        # Ctrl+drag rotates
         if event.modifiers() & Qt.ControlModifier:
             self.is_rotating = True
             self.start_mouse_pos = event.scenePos()
             self.start_rotation = self.rotation()
-            self.setFlag(QGraphicsItem.ItemIsMovable, False) # Disable move while rotating
+            self.setFlag(QGraphicsItem.ItemIsMovable, False)  # Disable move while rotating
             event.accept()
             return
 
-        if handle != self.NoHandle:
-            self.is_resizing = True
-            self.current_handle = handle
-            self.start_mouse_pos = event.scenePos()
-            self.start_geometry = self.content_rect()
-            self.start_scale = self.scale()
-            self.start_pos = self.pos()
-            
-            # Determine opposite corner for anchoring
-            rect = self.content_rect()
-            if handle == self.TopLeft:
-                self.opposite_corner_local = rect.bottomRight()
-            elif handle == self.TopRight:
-                self.opposite_corner_local = rect.bottomLeft()
-            elif handle == self.BottomLeft:
-                self.opposite_corner_local = rect.topRight()
-            elif handle == self.BottomRight:
-                self.opposite_corner_local = rect.topLeft()
-                
-            # Store opposite corner in scene coordinates (fixed point)
-            self.opposite_corner_scene = self.mapToScene(self.opposite_corner_local)
-            
-            event.accept()
-        else:
+        handle = self.get_handle_at(event.pos())
+        if handle == self.NoHandle:
             super().mousePressEvent(event)
+            return
+
+        self.is_resizing = True
+        self.start_mouse_pos = event.scenePos()
+        self.start_scale = self.scale()
+        # Anchor the corner opposite the dragged handle, in scene coordinates
+        self.opposite_corner_local = self.OPPOSITE_CORNER[handle](self.content_rect())
+        self.opposite_corner_scene = self.mapToScene(self.opposite_corner_local)
+        event.accept()
 
     def mouseMoveEvent(self, event):
         if self.is_resizing:
-            current_pos = event.scenePos()
-
-            # Calculate new scale based on distance change relative to opposite corner
-            # We project the mouse movement onto the diagonal to maintain aspect ratio logic if needed,
-            # but for uniform scaling we can just use distance ratio.
-
+            # Scale uniformly by the change in distance from the anchored corner
             start_dist = (self.start_mouse_pos - self.opposite_corner_scene).manhattanLength()
-            current_dist = (current_pos - self.opposite_corner_scene).manhattanLength()
-
             if start_dist > 0:
-                scale_factor = current_dist / start_dist
-                new_scale = self.start_scale * scale_factor
-
-                # Apply new scale
+                current_dist = (event.scenePos() - self.opposite_corner_scene).manhattanLength()
+                new_scale = self.start_scale * current_dist / start_dist
                 self.setScale(new_scale)
 
-                # Correct position to keep opposite corner fixed
-                # After scaling, the opposite corner (in local coords) will map to a new scene position.
-                # We need to shift the item so that it maps back to self.opposite_corner_scene.
-
-                new_opposite_scene = self.mapToScene(self.opposite_corner_local)
-                correction = self.opposite_corner_scene - new_opposite_scene
-                self.setPos(self.pos() + correction)
-
-                # Update model
-                self.media_member.scale = new_scale
-                self.media_member.member_config['scale'] = new_scale
-                self.media_member.pos_x = self.pos().x()
-                self.media_member.pos_y = self.pos().y()
-                self.media_member.member_config['pos_x'] = self.pos().x()
-                self.media_member.member_config['pos_y'] = self.pos().y()
+                # Shift the item so the anchored corner stays where it was
+                self.setPos(self.pos() + self.opposite_corner_scene - self.mapToScene(self.opposite_corner_local))
+                self._store(scale=new_scale, pos_x=self.pos().x(), pos_y=self.pos().y())
 
         elif self.is_rotating:
             center = self.mapToScene(self.transformOriginPoint())
             current_pos = event.scenePos()
-            
-            angle = np.degrees(np.arctan2(current_pos.y() - center.y(), current_pos.x() - center.x()))
-            start_angle = np.degrees(np.arctan2(self.start_mouse_pos.y() - center.y(), self.start_mouse_pos.x() - center.x()))
-            
-            delta_angle = angle - start_angle
-            new_rotation = self.start_rotation + delta_angle
-            
+            angle = math.degrees(math.atan2(current_pos.y() - center.y(), current_pos.x() - center.x()))
+            start_angle = math.degrees(math.atan2(self.start_mouse_pos.y() - center.y(), self.start_mouse_pos.x() - center.x()))
+            new_rotation = self.start_rotation + angle - start_angle
             self.setRotation(new_rotation)
-            self.media_member.rotation = new_rotation
-            self.media_member.member_config['rotation'] = new_rotation
-            
+            self._store(rotation=new_rotation)
+
         else:
             super().mouseMoveEvent(event)
-            
+
     def mouseReleaseEvent(self, event):
         self.is_resizing = False
         self.is_rotating = False
-        self.current_handle = self.NoHandle
         self.setFlag(QGraphicsItem.ItemIsMovable, True)  # Re-enable move
-
-        # Hide snap lines when drag ends
-        preview_panel = self._get_preview_panel()
-        if preview_panel:
-            preview_panel.hide_snap_lines()
-
+        self.preview_panel.hide_snap_lines()
         super().mouseReleaseEvent(event)
+        self.preview_panel.studio.save()
 
     def itemChange(self, change, value):
         if change == QGraphicsItem.ItemPositionChange and self.scene():
             new_pos = QPointF(value)
+            if not self.is_resizing and not self.is_rotating:
+                new_pos, active_lines = self.preview_panel.calculate_snap(self, new_pos)
+                self.preview_panel.show_snap_lines(active_lines)
 
-            # Apply snapping if we have a preview panel
-            preview_panel = self._get_preview_panel()
-            if preview_panel and not self.is_resizing and not self.is_rotating:
-                snapped_pos, active_lines = preview_panel.calculate_snap(self, new_pos)
-                preview_panel.show_snap_lines(active_lines)
-                new_pos = snapped_pos
-
-            # Update member position
-            self.media_member.pos_x = new_pos.x()
-            self.media_member.pos_y = new_pos.y()
-            self.media_member.member_config['pos_x'] = new_pos.x()
-            self.media_member.member_config['pos_y'] = new_pos.y()
-
+            self._store(pos_x=new_pos.x(), pos_y=new_pos.y())
             return new_pos
 
         return super().itemChange(change, value)
 
     def hoverMoveEvent(self, event):
-        # Check for Ctrl key for rotation cursor
-        if event.modifiers() & Qt.ControlModifier:
-             self.setCursor(Qt.PointingHandCursor) # Rotation cursor
-             super().hoverMoveEvent(event)
-             return
-
         handle = self.get_handle_at(event.pos())
-        if handle in (self.TopLeft, self.BottomRight):
+        if event.modifiers() & Qt.ControlModifier:
+            self.setCursor(Qt.PointingHandCursor)  # Rotation cursor
+        elif handle in (self.TopLeft, self.BottomRight):
             self.setCursor(Qt.SizeFDiagCursor)
         elif handle in (self.TopRight, self.BottomLeft):
             self.setCursor(Qt.SizeBDiagCursor)
@@ -4982,6 +4163,7 @@ class VideoPreviewPanel(QWidget):
         self.seek_decode_worker.decode_request.connect(
             self.seek_decode_worker._on_decode_request, Qt.QueuedConnection)
         self.seek_decode_worker.frame_decoded.connect(self._on_seek_frame_decoded)
+        self.seek_decode_thread.finished.connect(self.seek_decode_worker.close_cameras, Qt.DirectConnection)
         self.seek_decode_thread.start()
         QApplication.instance().aboutToQuit.connect(self.stop_threads)
         self.destroyed.connect(self.seek_decode_thread.quit)
@@ -4993,7 +4175,8 @@ class VideoPreviewPanel(QWidget):
         # state
         self.is_playing = False
         self.playback_speed = 1.0
-        self._playback_offsets = {}  # clip_id -> timeline offset
+        self._prev_video_active_ids = None
+        self._prev_video_upcoming_ids = None
         self.audio_player = _AudioPlayer(studio=self.studio)
 
         # Floating "Open in studio" button
@@ -5009,9 +4192,14 @@ class VideoPreviewPanel(QWidget):
         self.preview_view.setRenderHint(QPainter.Antialiasing)
         self.preview_view.setRenderHint(QPainter.SmoothPixmapTransform)
         self.preview_view.setViewportUpdateMode(QGraphicsView.FullViewportUpdate)
-        from gui.style import PRIMARY_COLOR
+        from gui.gui_utils.style import PRIMARY_COLOR
         self.preview_view.setBackgroundBrush(QBrush(QColor(PRIMARY_COLOR)))
         self.preview_view.setAlignment(Qt.AlignCenter)
+
+        # Canvas background (the rendered area), contrasting with the view background
+        from gui.gui_utils.style import SECONDARY_COLOR
+        self.canvas_rect = self.scene.addRect(0, 0, 0, 0, QPen(Qt.NoPen), QBrush(QColor(SECONDARY_COLOR)))
+        self.canvas_rect.setZValue(-100)  # Behind everything
 
         self.setup_ui()
         self.update_dimensions()
@@ -5032,6 +4220,7 @@ class VideoPreviewPanel(QWidget):
         # Play/Pause button
         self.play_button = QPushButton("▶")
         self.play_button.setFixedSize(25, 25)
+        self.play_button.setProperty('class', 'icon-button')
         self.play_button.clicked.connect(self.toggle_playback)
         controls.addWidget(self.play_button)
         
@@ -5051,6 +4240,7 @@ class VideoPreviewPanel(QWidget):
         # Mute button for audio
         self.mute_button = QPushButton("🔊")
         self.mute_button.setFixedSize(25, 25)
+        self.mute_button.setProperty('class', 'icon-button')
         self.mute_button.setCheckable(True)
         self.mute_button.setToolTip("Mute audio")
         self.mute_button.clicked.connect(self.toggle_mute)
@@ -5060,29 +4250,13 @@ class VideoPreviewPanel(QWidget):
 
     def update_dimensions(self):
         """Update scene dimensions and canvas indicator based on project settings."""
-        width = getattr(self.studio, 'project_width', 1920)
-        height = getattr(self.studio, 'project_height', 1080)
+        width = self.studio.project_width
+        height = self.studio.project_height
 
         # Scene rect is larger than canvas to allow off-canvas positioning
         margin = max(width, height)
         self.scene.setSceneRect(-margin, -margin, width + 2 * margin, height + 2 * margin)
-
-        # Create or update canvas indicator
-        if not hasattr(self, 'canvas_rect'):
-            # Canvas background (what will be rendered)
-            from gui.style import SECONDARY_COLOR
-            self.canvas_rect = self.scene.addRect(
-                0, 0, width, height,
-                QPen(Qt.NoPen),
-                QBrush(QColor(SECONDARY_COLOR))  # Canvas area, contrasts with view background
-            )
-            self.canvas_rect.setZValue(-100)  # Behind everything
-
-        else:
-            # Update existing canvas rect and border
-            self.canvas_rect.setRect(0, 0, width, height)
-
-        # Fit view to show the canvas
+        self.canvas_rect.setRect(0, 0, width, height)
         self.fit_canvas_in_view()
     
     # ---------- Playback control ----------
@@ -5104,8 +4278,7 @@ class VideoPreviewPanel(QWidget):
         self.timeline_thread.start()
 
         # Start audio playback (still uses time)
-        timeline_time = frame_to_time(start_frame, fps)
-        self.audio_player.play(timeline_time)
+        self.audio_player.play(frame_to_time(start_frame, fps))
 
         self.is_playing = True
         self.play_button.setText("⏸")
@@ -5114,8 +4287,6 @@ class VideoPreviewPanel(QWidget):
         """Stop playback and terminate all workers."""
         self.is_playing = False
         self.play_button.setText("▶")
-
-        # Stop audio playback
         self.audio_player.stop()
 
         # Stop master clock
@@ -5128,7 +4299,7 @@ class VideoPreviewPanel(QWidget):
         self.timeline_thread = None
 
         # Stop all clip workers
-        for clip_id, (thread, worker) in self.playback_workers.items():
+        for thread, worker in self.playback_workers.values():
             worker.stop()
             worker._ready.set()  # unblock if pre-warming
             if thread.isRunning():
@@ -5137,37 +4308,41 @@ class VideoPreviewPanel(QWidget):
         self.playback_workers.clear()
         self._prev_video_active_ids = None
         self._prev_video_upcoming_ids = None
+        self._drain_retiring()
 
-        # Drain any retiring workers from previous sync cycles
-        for thread, worker in list(self._retiring):
+    def _drain_retiring(self):
+        """Wait for workers retired by previous sync cycles to stop."""
+        for thread, _ in list(self._retiring):
             if thread.isRunning():
                 thread.quit()
                 thread.wait()
         self._retiring.clear()
 
+    def _retire_worker(self, clip_id):
+        """Stop a clip's decode worker without blocking, deleting it once its thread finishes."""
+        thread, worker = self.playback_workers.pop(clip_id)
+        try:
+            worker.frame_decoded.disconnect()
+        except RuntimeError:
+            pass
+        worker.stop()
+        worker._ready.set()  # unblock if pre-warming
+        pair = (thread, worker)
+        self._retiring.add(pair)
+        thread.finished.connect(
+            lambda p=pair: (
+                self._retiring.discard(p),
+                p[1].deleteLater(),
+                p[0].deleteLater(),
+            )
+        )
+        thread.quit()
+
     def _retire_all_video_workers(self):
         """Retire all video decode workers so they are recreated on
-        the next ``sync_playback_workers`` call.  Uses the same
-        non-blocking retire pattern as ``sync_playback_workers``."""
-        for clip_id in list(self.playback_workers.keys()):
-            thread, worker = self.playback_workers.pop(clip_id)
-            self._playback_offsets.pop(clip_id, None)
-            try:
-                worker.frame_decoded.disconnect()
-            except RuntimeError:
-                pass
-            worker.stop()
-            worker._ready.set()
-            pair = (thread, worker)
-            self._retiring.add(pair)
-            thread.finished.connect(
-                lambda p=pair: (
-                    self._retiring.discard(p),
-                    p[1].deleteLater(),
-                    p[0].deleteLater(),
-                )
-            )
-            thread.quit()
+        the next ``sync_playback_workers`` call."""
+        for clip_id in list(self.playback_workers):
+            self._retire_worker(clip_id)
         self._prev_video_active_ids = None
         self._prev_video_upcoming_ids = None
 
@@ -5176,388 +4351,212 @@ class VideoPreviewPanel(QWidget):
         if not self.is_playing:
             return
         fps = self.studio.project_fps
-        current_time = frame_to_time(current_frame, fps)
+        timeline = self.studio.timeline
+        timeline.set_playhead_frame(current_frame)
 
-        # Update UI
-        self.studio.timeline.set_playhead_frame(current_frame)
-
-        # Check loop region
-        tl = self.studio.timeline
-        if (tl.loop_start_flag is not None
-                and tl.loop_end_flag is not None):
-            end_frame = tl.get_loop_end_frame()
-            if current_frame >= end_frame:
-                start_frame = tl.get_loop_start_frame()
-                tl.set_playhead_frame(start_frame)
-                start_time = frame_to_time(start_frame, fps)
-                self.timeline_worker.seek(start_frame)
-                self.audio_player.seek(start_time)
-                self._retire_all_video_workers()
-                return
+        # Jump back to the loop start at the loop end
+        if timeline.loop_start_flag is not None and current_frame >= timeline.get_loop_end_frame():
+            start_frame = timeline.get_loop_start_frame()
+            timeline.set_playhead_frame(start_frame)
+            self.timeline_worker.seek(start_frame)
+            self.audio_player.seek(frame_to_time(start_frame, fps))
+            self._retire_all_video_workers()
+            return
 
         # Auto-pan timeline to keep playhead centered
-        timeline = self.studio.timeline
         playhead_scene_x = current_frame * timeline.units_per_frame
-        playhead_view_x = timeline.mapFromScene(
-            playhead_scene_x, 0
-        ).x()
-        view_width = timeline.viewport().width()
-        if playhead_view_x > view_width / 2:
-            center_y = timeline.mapToScene(
-                0, timeline.viewport().height() // 2
-            ).y()
+        if timeline.mapFromScene(playhead_scene_x, 0).x() > timeline.viewport().width() / 2:
+            center_y = timeline.mapToScene(0, timeline.viewport().height() // 2).y()
             timeline.centerOn(playhead_scene_x, center_y)
 
-        # Format time label: "HH:MM:SS.CC (F###)"
-        hours = int(current_time // 3600)
-        minutes = int((current_time % 3600) // 60)
-        seconds = int(current_time % 60)
-        centiseconds = int((current_time % 1) * 100)
-        self.time_label.setText(f"{hours:02d}:{minutes:02d}:{seconds:02d}.{centiseconds:02d} (F{current_frame})")
+        self.time_label.setText(format_timecode(current_frame, fps))
 
-        # Sync clip workers (still uses time for decode workers)
+        current_time = frame_to_time(current_frame, fps)
         self.sync_playback_workers(current_time)
-
-        # Sync audio players
         self.audio_player.sync(current_time)
 
     def sync_playback_workers(self, current_time: float):
         """Start/stop decode workers based on active clips at current_time."""
-        active_clips = self.get_active_clips_at_time(current_time)
+        timeline = self.studio.timeline
+        active_clips = timeline.clips_at_frame(round(current_time * self.studio.project_fps))
+        upcoming_clips = timeline.clips_at_time(current_time + 1.0)
         active_ids = {c.member_id for c in active_clips}
-
-        lookahead_time = current_time + 1.0
-        upcoming_clips = self.get_active_clips_at_time(lookahead_time)
         upcoming_ids = {c.member_id for c in upcoming_clips}
-        retain_ids = active_ids | upcoming_ids
 
-        # Skip redundant work if the clip set hasn't changed
-        active_changed = active_ids != getattr(
-            self, '_prev_video_active_ids', None)
-        upcoming_changed = upcoming_ids != getattr(
-            self, '_prev_video_upcoming_ids', None)
-        if not active_changed and not upcoming_changed:
-            return
-        self._prev_video_active_ids = active_ids.copy()
-        self._prev_video_upcoming_ids = upcoming_ids.copy()
-
-        # 1. Stop workers for clips that are no longer active
-        # Use list(keys) to avoid runtime error during modification
-        for clip_id in list(self.playback_workers.keys()):
-            if clip_id not in retain_ids:
-                thread, worker = self.playback_workers[clip_id]
-                try:
-                    worker.frame_decoded.disconnect()
-                except RuntimeError:
-                    pass
-                worker.stop()
-                worker._ready.set()  # unblock if pre-warming
-                pair = (thread, worker)
-                self._retiring.add(pair)
-                thread.finished.connect(
-                    lambda p=pair: (
-                        self._retiring.discard(p),
-                        p[1].deleteLater(),
-                        p[0].deleteLater(),
-                    )
-                )
-                thread.quit()
-                del self.playback_workers[clip_id]
-                self._playback_offsets.pop(clip_id, None)
-
-                # Also hide/remove the preview item
-                target_clip = self.studio.timeline.clips.get(clip_id)
-                if target_clip:
-                    for item in self.scene.items():
-                        if isinstance(item, PreviewClipItem) and item.media_member == target_clip:
-                            self.scene.removeItem(item)
-                            break
-
-        # 2. Start workers for new active clips
         for clip in active_clips:
-            clip_id = clip.member_id
-            if clip_id in self.playback_workers:
-                thread, worker = self.playback_workers[clip_id]
-                if worker._prewarm:
-                    # Activate: connect signal, release gate
-                    worker._prewarm = False
-                    clip_start_on_timeline = float(getattr(clip, "start_time", 0.0))
-                    in_point = float(getattr(clip, "in_point", 0.0))
-                    timeline_offset = clip_start_on_timeline - in_point
-                    self._playback_offsets[clip_id] = timeline_offset
-                    worker.frame_decoded.connect(self._on_playback_frame_decoded)
-                    # Directly inject pre-decoded frame from main thread (zero latency)
-                    if worker._first_frame is not None:
-                        clip_time, frame = worker._first_frame
-                        self.on_frame_decoded(frame, clip_time + timeline_offset, clip_id, set_playhead=False)
-                        worker._first_frame_consumed = True
-                    worker._ready.set()
-                continue
+            if clip.member_type == '3d_camera':
+                self.request_camera(clip, current_time - clip.start_time + clip.in_point)
+        # Skip redundant work if the clip set hasn't changed
+        if active_ids == self._prev_video_active_ids and upcoming_ids == self._prev_video_upcoming_ids:
+            return
+        self._prev_video_active_ids = active_ids
+        self._prev_video_upcoming_ids = upcoming_ids
 
-            filepath = clip.filepath
-            if not os.path.exists(filepath):
-                continue
+        for item in self.preview_items():
+            if item.media_member.member_type == '3d_camera' and item.media_member.member_id not in active_ids:
+                self.scene.removeItem(item)
+        # 1. Retire workers, and remove preview items, of clips no longer active or upcoming
+        for clip_id in list(self.playback_workers):
+            if clip_id not in active_ids | upcoming_ids:
+                self._retire_worker(clip_id)
+                item = self._preview_item(clip_id)
+                if item:
+                    self.scene.removeItem(item)
 
-            # Skip audio clips - they don't need video decode workers
-            ext = os.path.splitext(filepath)[1].lower()
-            if ext in AUDIO_EXTS:
-                continue
+        # 2. Start workers for active clips, activating pre-warmed ones
+        for clip in active_clips:
+            entry = self.playback_workers.get(clip.member_id)
+            if entry is None:
+                self._start_worker(clip, max(0.0, current_time - clip.start_time + clip.in_point))
+            elif entry[1]._prewarm:
+                worker = entry[1]
+                worker._prewarm = False
+                worker.frame_decoded.connect(self._on_playback_frame_decoded)
+                # Directly inject pre-decoded frame from main thread (zero latency)
+                if worker._first_frame is not None:
+                    self.show_frame(worker._first_frame[1], clip.member_id)
+                    worker._first_frame_consumed = True
+                worker._ready.set()
 
-            # Calculate start time for this clip
-            clip_start_on_timeline = float(getattr(clip, "start_time", 0.0))
-            in_point = float(getattr(clip, "in_point", 0.0))
-
-            # Where are we in the clip?
-            clip_local_time = current_time - clip_start_on_timeline + in_point
-            clip_local_time = max(0.0, clip_local_time)
-
-            # Create worker
-            thread = QThread()
-            worker = VideoDecodeWorker(filepath=filepath, start_time=clip_local_time, fps=self.studio.project_fps, clip_id=clip_id)
-            worker.moveToThread(thread)
-            thread.started.connect(worker.run)
-
-            # Store timeline offset
-            timeline_offset = clip_start_on_timeline - in_point
-
-            self._playback_offsets[clip_id] = timeline_offset
-            worker.frame_decoded.connect(self._on_playback_frame_decoded)
-            worker.finished.connect(thread.quit)
-
-            thread.start()
-            self.playback_workers[clip_id] = (thread, worker)
-
-        # 3. Pre-warm workers for upcoming clips
+        # 3. Pre-warm workers for upcoming clips, parked at their in point
         for clip in upcoming_clips:
-            clip_id = clip.member_id
-            if clip_id in self.playback_workers or clip_id in active_ids:
-                continue
-            filepath = clip.filepath
-            if not os.path.exists(filepath):
-                continue
-            ext = os.path.splitext(filepath)[1].lower()
-            if ext in AUDIO_EXTS:
-                continue
+            if clip.member_id not in self.playback_workers and clip.member_id not in active_ids:
+                self._start_worker(clip, clip.in_point, prewarm=True)
 
-            clip_start_on_timeline = float(getattr(clip, "start_time", 0.0))
-            in_point = float(getattr(clip, "in_point", 0.0))
-
-            thread = QThread()
-            worker = VideoDecodeWorker(
-                filepath=filepath, start_time=in_point,
-                fps=self.studio.project_fps, clip_id=clip_id,
-                prewarm=True,
-            )
-            worker.moveToThread(thread)
-            thread.started.connect(worker.run)
-            worker.finished.connect(thread.quit)
-            thread.start()
-            self.playback_workers[clip_id] = (thread, worker)
-    
-    @Slot(np.ndarray, float, str)
-    def _on_seek_frame_decoded(self, frame, time_seconds, clip_id):
-        self.on_frame_decoded(frame, time_seconds, clip_id, set_playhead=False)
-
-    @Slot(np.ndarray, float, str)
-    def _on_playback_frame_decoded(self, frame, clip_time, clip_id):
-        """Playback frame handler — offset is stored in _playback_offsets."""
-        if clip_id not in self.playback_workers:
-            return  # worker was retired; ignore stale queued signal
-        offset = self._playback_offsets.get(clip_id, 0.0)
-        self.on_frame_decoded(frame, clip_time + offset, clip_id, set_playhead=False)
-
-    def on_frame_decoded(self, frame, time_seconds, clip_id, set_playhead=True):
-        """Called when a new frame is decoded by worker."""
-        if frame is None:
+    def _start_worker(self, clip, start_time, prewarm=False):
+        """Start a decode worker for a visual clip, from start_time in its media."""
+        filepath = clip.filepath
+        if clip.member_type == '3d_camera':
+            return
+        if not os.path.exists(filepath) or os.path.splitext(filepath)[1].lower() in AUDIO_EXTS:
             return
 
-        # Convert numpy array → QPixmap
+        thread = QThread()
+        worker = VideoDecodeWorker(
+            filepath=filepath, start_time=start_time,
+            fps=self.studio.project_fps, clip_id=clip.member_id,
+            prewarm=prewarm,
+        )
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.finished.connect(thread.quit)
+        if not prewarm:
+            worker.frame_decoded.connect(self._on_playback_frame_decoded)
+        thread.start()
+        self.playback_workers[clip.member_id] = (thread, worker)
+
+    @Slot(np.ndarray, float, str)
+    def _on_seek_frame_decoded(self, frame, _time, clip_id):
+        clip = self.studio.timeline.clips.get(clip_id)
+        if clip and clip.member_type == '3d_camera':
+            task = self.seek_decode_worker.current_tasks.get(clip_id)
+            if frame.shape[2] != 4 or not task or (not self.is_playing and task[1] != _time):
+                return
+            offset = self.studio.timeline.get_playhead_frame() - clip.start_frame
+            if clip.camera_error or clip.is_disabled or not 0 <= offset < clip.frame_count:
+                return
+        self.show_frame(frame, clip_id)
+
+    @Slot(np.ndarray, float, str)
+    def _on_playback_frame_decoded(self, frame, _time, clip_id):
+        if clip_id in self.playback_workers:  # else the worker was retired; ignore stale queued signal
+            self.show_frame(frame, clip_id)
+
+    def preview_items(self):
+        return [item for item in self.scene.items() if isinstance(item, PreviewClipItem)]
+
+    def _preview_item(self, clip_id):
+        return next((item for item in self.preview_items() if item.media_member.member_id == clip_id), None)
+
+    def show_frame(self, frame, clip_id):
+        """Show a decoded frame in the clip's preview item, creating it if needed."""
+        clip = self.studio.timeline.clips.get(clip_id)
+        if frame is None or not clip:
+            return
+
         frame = np.ascontiguousarray(frame)
         h, w, ch = frame.shape
-        bytes_per_line = ch * w
-        qimg = QImage(frame.tobytes(), w, h, bytes_per_line, QImage.Format_RGB888)
-        pixmap = QPixmap.fromImage(qimg)
+        fmt = QImage.Format_RGBA8888 if ch == 4 else QImage.Format_RGB888
+        pixmap = QPixmap.fromImage(QImage(frame.data, w, h, ch * w, fmt))
 
-        # Find or create PreviewClipItem for this clip_id
-        preview_item = None
-        target_clip = self.studio.timeline.clips.get(clip_id)
+        item = self._preview_item(clip_id)
+        if not item:
+            item = PreviewClipItem(self, clip)
+            item.setZValue(clip.track_index)
+            self.scene.addItem(item)
+        item.set_pixmap(pixmap)
+        item.setVisible(True)
 
-        if target_clip:
-            for item in self.scene.items():
-                if isinstance(item, PreviewClipItem) and item.media_member == target_clip:
-                    preview_item = item
-                    break
-
-            if not preview_item:
-                preview_item = PreviewClipItem(target_clip)
-                preview_item.setZValue(target_clip.track_index)
-                self.scene.addItem(preview_item)
-
-            preview_item.set_pixmap(pixmap)
-            preview_item.setVisible(True)
-
-
-        # Note: We no longer set playhead here during playback,
-        # as TimelinePlaybackWorker handles it.
-        # We might still use set_playhead=True for seek operations (request_frame).
-        if set_playhead:
-            fps = self.studio.project_fps
-            current_frame = time_to_frame(time_seconds, fps)
-            self.studio.timeline.set_playhead_frame(current_frame)
-
-            # Update label with frame number
-            hours = int(time_seconds // 3600)
-            minutes = int((time_seconds % 3600) // 60)
-            seconds = int(time_seconds % 60)
-            centiseconds = int((time_seconds % 1) * 100)
-            self.time_label.setText(f"{hours:02d}:{minutes:02d}:{seconds:02d}.{centiseconds:02d} (F{current_frame})")
-
-    # ---------- Clip helpers ----------
-    def get_active_clips_at_frame(self, frame: int):
-        """
-        Return list of timeline clip objects active at `frame`.
-        A clip is active when the timeline frame is within [start_frame, start_frame + frame_count).
-        """
-        if not hasattr(self.studio.timeline, "clips"):
-            return []
-        active = []
-        for clip in self.studio.timeline.clips.values():
-            if clip.is_disabled:
-                continue
-            clip_start = clip.start_frame
-            frame_count = clip.frame_count
-            if frame_count <= 0:
-                continue
-            if frame >= clip_start and frame < (clip_start + frame_count):
-                active.append(clip)
-        return active
-
-    def get_active_clips_at_time(self, time_seconds: float):
-        """
-        Return list of timeline clip objects active at `time_seconds`.
-        Converts time to frame and delegates to get_active_clips_at_frame.
-        """
-        frame = time_to_frame(time_seconds, self.studio.project_fps)
-        return self.get_active_clips_at_frame(frame)
+    def request_camera(self, clip, seconds):
+        if clip.camera_error:
+            self.seek_decode_worker.current_tasks.pop(clip.member_id, None)
+            item = self._preview_item(clip.member_id)
+            if item:
+                self.scene.removeItem(item)
+            return
+        w, h = self.studio.preview_size()
+        proxy = clip.proxy if clip.proxy and clip.proxy_size == (w, h) else None
+        source = (clip.filepath, clip.version, clip.member_config['camera_id'],
+                  w, h, proxy)
+        worker = self.seek_decode_worker
+        worker.current_tasks[clip.member_id] = (source, seconds)
+        worker.decode_request.emit(source, seconds, clip.member_id)
 
     def request_frame(self, frame: int):
         """Request a single frame decode in background for all active clips."""
         fps = self.studio.project_fps
-        time_seconds = frame_to_time(frame, fps)
-        active = self.get_active_clips_at_frame(frame)
+        active = self.studio.timeline.clips_at_frame(frame)
+        self.time_label.setText(format_timecode(frame, fps))
 
-        # Identify clips that are no longer active and hide/remove their preview items
+        # Remove the preview items of clips no longer active
         active_ids = {c.member_id for c in active}
-        stale = [item for item in self.scene.items()
-                 if isinstance(item, PreviewClipItem)
-                 and item.media_member.member_id not in active_ids]
-        for item in stale:
-            self.scene.removeItem(item)
-
-        if not active:
-            return
+        for item in self.preview_items():
+            if item.media_member.member_id not in active_ids:
+                self.scene.removeItem(item)
 
         for clip in active:
-            filepath = clip.filepath
-            clip_id = clip.member_id
-            if not os.path.exists(filepath):
+            if clip.member_type == '3d_camera':
+                self.request_camera(clip, (frame - clip.start_frame + clip.in_frame) / fps)
+                continue
+            # Audio clips don't need visual preview
+            if clip.member_type == 'audio' or not os.path.exists(clip.filepath):
                 continue
 
-            # Skip audio clips - they don't need visual preview
-            if clip.member_type == 'audio':
-                continue
+            # Time within the media file, from the clip's in point
+            local_t = frame_to_time(frame - clip.start_frame + clip.in_frame, fps)
 
-            # Timeline frame → clip-local time mapping
-            # The clip stores start_frame and in_frame/out_frame
-            # We need to calculate the local time within the media file
-            clip_start_frame = clip.start_frame
-            in_frame = clip.in_frame
-
-            # Calculate local frame within the clip
-            local_frame = frame - clip_start_frame + in_frame
-            local_frame = max(0, local_frame)
-
-            # Convert to time for the decode worker
-            local_t = frame_to_time(local_frame, fps)
-
-            # Clamp to valid range [0, duration]
-            duration = clip.duration
-            if duration > 0.0:
-                local_t = max(0.0, min(local_t, duration))
-
-            # Set current task from main thread so stale queued requests
-            # see an advanced _current_task and bail out early.
-            self.seek_decode_worker._current_task = (filepath, local_t, clip_id)
-            self.seek_decode_worker.decode_request.emit(filepath, local_t, clip_id)
+            # Mark the request current from the main thread, so stale queued
+            # requests for the clip bail out early.
+            self.seek_decode_worker.current_tasks[clip.member_id] = (clip.filepath, local_t)
+            self.seek_decode_worker.decode_request.emit(clip.filepath, local_t, clip.member_id)
 
     def toggle_playback(self):
-        """Toggle play/pause state."""
         if self.is_playing:
             self.stop_playback()
         else:
             self.start_playback()
 
     def toggle_mute(self):
-        """Toggle audio mute."""
-        is_muted = self.mute_button.isChecked()
-
-        if is_muted:
-            self.mute_button.setText("🔇")
-            self.audio_player.set_muted(True)
-        else:
-            self.mute_button.setText("🔊")
-            self.audio_player.set_muted(False)
-
-            # Resume audio if playing
-            if self.is_playing:
-                current_frame = self.studio.timeline.get_playhead_frame()
-                current_time = frame_to_time(
-                    current_frame, self.studio.project_fps
-                )
-                self.audio_player.play(current_time)
-
-    def position_studio_button(self):
-        """Position the studio button in the top right corner."""
-        if not hasattr(self, 'studio_button'):
-            return
-        button_width = self.studio_button.sizeHint().width()
-        button_height = self.studio_button.sizeHint().height()
-        margin = 10
-        x = self.width() - button_width - margin
-        y = margin
-        self.studio_button.setGeometry(x, y, button_width, button_height)
-        self.studio_button.raise_()
+        muted = self.mute_button.isChecked()
+        self.mute_button.setText("🔇" if muted else "🔊")
+        self.audio_player.set_muted(muted)
+        if not muted and self.is_playing:
+            self.audio_player.play(self.studio.timeline.get_playhead_time())
 
     def resizeEvent(self, event):
-        """Handle widget resize to reposition studio button and fit canvas in view."""
+        """Reposition the studio button in the top right corner, and refit the canvas."""
         super().resizeEvent(event)
-        self.position_studio_button()
+        hint = self.studio_button.sizeHint()
+        self.studio_button.setGeometry(self.width() - hint.width() - 10, 10, hint.width(), hint.height())
+        self.studio_button.raise_()
         self.fit_canvas_in_view()
 
     def fit_canvas_in_view(self):
         """Fit the canvas (project dimensions) into the view with some padding."""
-        if not hasattr(self, 'preview_view') or not hasattr(self, 'canvas_rect'):
-            return
-        # Fit to the canvas rect (project dimensions), not the entire scene
-        canvas_rect = self.canvas_rect.rect()
-        # Add small padding around the canvas
-        padding = 20
-        padded_rect = QRectF(
-            canvas_rect.x() - padding,
-            canvas_rect.y() - padding,
-            canvas_rect.width() + 2 * padding,
-            canvas_rect.height() + 2 * padding
-        )
-        self.preview_view.fitInView(padded_rect, Qt.KeepAspectRatio)
+        self.preview_view.fitInView(self.canvas_rect.rect().adjusted(-20, -20, 20, 20), Qt.KeepAspectRatio)
 
     def get_canvas_snap_lines(self):
-        """
-        Return snap line positions for the canvas.
-        Returns dict with keys: left, right, top, bottom, vcenter, hcenter
-        Values are in scene coordinates.
-        """
-        if not hasattr(self, 'canvas_rect'):
-            return {}
+        """Snap line positions of the canvas edges and centers, in scene coordinates."""
         rect = self.canvas_rect.rect()
         return {
             'left': rect.left(),
@@ -5568,42 +4567,20 @@ class VideoPreviewPanel(QWidget):
             'hcenter': rect.center().y(),
         }
 
-    def get_snap_threshold(self):
-        """Get snap threshold in scene units (5% of canvas width/height)."""
-        if not hasattr(self, 'canvas_rect'):
-            return 50  # fallback
-        rect = self.canvas_rect.rect()
-        # Use average of width and height
-        return max(rect.width(), rect.height()) * self.snap_threshold_percent
-
     def show_snap_lines(self, active_lines):
-        """
-        Show snap lines for the given set of line positions.
-        active_lines: dict with keys like 'left', 'vcenter', etc. and bool values
-        """
+        """Show snap lines for the given keys ('left', 'vcenter', ...) of `get_canvas_snap_lines`."""
         self.hide_snap_lines()
-        if not hasattr(self, 'canvas_rect'):
-            return
-
         canvas = self.canvas_rect.rect()
         snap_positions = self.get_canvas_snap_lines()
         pen = QPen(QColor(255, 100, 100), 1, Qt.DashLine)
         pen.setCosmetic(True)
 
-        for key, should_show in active_lines.items():
-            if not should_show:
-                continue
-            pos = snap_positions.get(key)
-            if pos is None:
-                continue
-
-            # Vertical lines (left, right, vcenter)
+        for key in active_lines:
+            pos = snap_positions[key]
             if key in ('left', 'right', 'vcenter'):
                 line = QGraphicsLineItem(pos, canvas.top() - 100, pos, canvas.bottom() + 100)
-            # Horizontal lines (top, bottom, hcenter)
             else:
                 line = QGraphicsLineItem(canvas.left() - 100, pos, canvas.right() + 100, pos)
-
             line.setPen(pen)
             line.setZValue(1000)
             self.scene.addItem(line)
@@ -5617,72 +4594,34 @@ class VideoPreviewPanel(QWidget):
 
     def calculate_snap(self, clip_item, new_pos):
         """
-        Calculate snapped position for a PreviewClipItem.
-        Returns (snapped_pos, active_snap_lines_dict).
+        Snap a PreviewClipItem's edges or center to the canvas edges or
+        center, within 5% of the canvas size.
+        Returns (snapped_pos, active_snap_line_keys).
         """
-        if not hasattr(self, 'canvas_rect') or not clip_item.pixmap:
-            return new_pos, {}
-
         canvas_snaps = self.get_canvas_snap_lines()
-        threshold = self.get_snap_threshold()
-        active_lines = {}
-
-        # Get clip bounds in scene coordinates at new_pos
-        # The clip's content rect is at (0,0) in local coords
+        canvas = self.canvas_rect.rect()
+        threshold = max(canvas.width(), canvas.height()) * self.snap_threshold_percent
         content = clip_item.content_rect()
         scale = clip_item.scale()
 
-        # Calculate clip edges at the proposed position
-        clip_left = new_pos.x()
-        clip_right = new_pos.x() + content.width() * scale
-        clip_top = new_pos.y()
-        clip_bottom = new_pos.y() + content.height() * scale
-        clip_vcenter = new_pos.x() + (content.width() * scale) / 2
-        clip_hcenter = new_pos.y() + (content.height() * scale) / 2
+        active_lines = []
+        snapped = []
+        for origin, size, keys in (
+            (new_pos.x(), content.width() * scale, ('left', 'vcenter', 'right')),
+            (new_pos.y(), content.height() * scale, ('top', 'hcenter', 'bottom')),
+        ):
+            # Closest (distance, key, offset) over the clip's start, end and center edges
+            dist, key, offset = min(
+                (abs(edge - canvas_snaps[key]), key, canvas_snaps[key] - edge)
+                for edge in (origin, origin + size, origin + size / 2)
+                for key in keys
+            )
+            if dist < threshold:
+                origin += offset
+                active_lines.append(key)
+            snapped.append(origin)
 
-        snapped_x = new_pos.x()
-        snapped_y = new_pos.y()
-
-        # Check horizontal snaps (affects X position)
-        best_x_snap = None
-        best_x_dist = threshold
-
-        # Check vertical snaps (affects Y position)
-        best_y_snap = None
-        best_y_dist = threshold
-
-        clip_h_snaps = [clip_left, clip_right, clip_vcenter]
-        clip_v_snaps = [clip_top, clip_bottom, clip_hcenter]
-
-        for clip_snap in clip_h_snaps:
-            for snap_key in ('left', 'vcenter', 'right'):
-                snap_pos = canvas_snaps.get(snap_key)
-                if snap_pos is None:
-                    continue
-                dist = abs(clip_snap - snap_pos)
-                if dist < best_x_dist:
-                    best_x_dist = dist
-                    best_x_snap = (snap_key, snap_pos - clip_snap + new_pos.x(), snap_key)
-
-        for clip_snap in clip_v_snaps:
-            for snap_key in ('top', 'hcenter', 'bottom'):
-                snap_pos = canvas_snaps.get(snap_key)
-                if snap_pos is None:
-                    continue
-                dist = abs(clip_snap - snap_pos)
-                if dist < best_y_dist:
-                    best_y_dist = dist
-                    best_y_snap = (snap_key, snap_pos - clip_snap + new_pos.y(), snap_key)
-
-        if best_x_snap:
-            snapped_x = best_x_snap[1]
-            active_lines[best_x_snap[2]] = True
-
-        if best_y_snap:
-            snapped_y = best_y_snap[1]
-            active_lines[best_y_snap[2]] = True
-
-        return QPointF(snapped_x, snapped_y), active_lines
+        return QPointF(*snapped), active_lines
 
     def enterEvent(self, event):
         """Show studio button when mouse enters, but only if in fullscreen mode."""
@@ -5701,12 +4640,6 @@ class VideoPreviewPanel(QWidget):
 
     def stop_threads(self):
         self.stop_playback()
-        # Drain retiring workers
-        for thread, worker in list(self._retiring):
-            if thread.isRunning():
-                thread.quit()
-                thread.wait()
-        self._retiring.clear()
         # Clean up seek decode thread
         if self.seek_decode_thread and self.seek_decode_thread.isRunning():
             self.seek_decode_thread.quit()
@@ -5723,6 +4656,7 @@ class TimelinePlaybackWorker(QObject):
         self.current_frame = start_frame
         self.fps = fps
         self._running = True
+        self._seek_frame = None
 
     def stop(self):
         self._running = False
@@ -5736,7 +4670,6 @@ class TimelinePlaybackWorker(QObject):
         start_wall_time = time.time()
         start_frame = self.current_frame
         tick = 0
-        self._seek_frame = None
 
         while self._running:
             # Check for pending seek
@@ -5767,7 +4700,7 @@ class VideoDecodeWorker(QObject):
     frame_decoded = Signal(np.ndarray, float, str)  # (frame, time_seconds, clip_id)
     finished = Signal()
     # new signal for requesting single frame decode (to connect externally)
-    decode_request = Signal(str, float, str) # (filepath, time, clip_id)
+    decode_request = Signal(object, float, str)  # (file path or camera request, seconds, clip ID)
 
 
     def __init__(self, filepath=None, start_time=0.0, fps=30.0, clip_id=None, prewarm=False, parent=None):
@@ -5784,58 +4717,49 @@ class VideoDecodeWorker(QObject):
         if not prewarm:
             self._ready.set()
 
-        self._current_task = None
+        # Latest (filepath, timestamp) requested per clip, set from the main
+        # thread in `request_frame`, so superseded requests are skipped
+        self.current_tasks = {}
+        self.camera_cache = None
 
-    @Slot(str, float, str)
-    def _on_decode_request(self, filepath: str, timestamp: float, clip_id: str):
-        """Internal slot for decoding a single frame."""
-        task_id = (filepath, timestamp, clip_id)
+    def close_cameras(self):
+        if self.camera_cache:
+            self.camera_cache.close()
 
-        # _current_task is set from the main thread in request_frame().
-        # If it has advanced past this task, skip the expensive decode.
-        if self._current_task != task_id:
+    @Slot(object, float, str)
+    def _on_decode_request(self, filepath, timestamp: float, clip_id: str):
+        """Decode a single frame, unless a newer request for the clip superseded it."""
+        task = (filepath, timestamp)
+        if self.current_tasks.get(clip_id) != task:
             return
 
         try:
-            if not filepath or not os.path.exists(filepath):
+            if isinstance(filepath, tuple):
+                if self.camera_cache is None:
+                    from plugins.studio.utils.camera_source import PreviewCache
+                    self.camera_cache = PreviewCache()
+                frame = self.camera_cache.get(filepath, timestamp)
+            elif not filepath or not os.path.exists(filepath):
                 print(f"Filepath not found: {filepath}")
                 return
-
-            # Check if this is still the current task before expensive operations
-            if self._current_task != task_id:
-                return
-
-            ext = os.path.splitext(filepath)[1].lower()
-
-            # Handle images
-            if ext in IMAGE_EXTS:
-                img = QImage(filepath)
-                if img.isNull():
+            elif os.path.splitext(filepath)[1].lower() in IMAGE_EXTS:
+                frame = load_image_frame(filepath)
+                if frame is None:
                     print(f"Failed to load image: {filepath}")
                     return
-                img = img.convertToFormat(QImage.Format_RGB888)
-                # Rows are padded to a 4-byte boundary, so stride by
-                # bytesPerLine and trim the padding.
-                frame = np.frombuffer(img.bits(), dtype=np.uint8).reshape(
-                    img.height(), img.bytesPerLine()
-                )[:, :img.width() * 3].reshape(
-                    img.height(), img.width(), 3).copy()
-                if self._current_task == task_id:
-                    self.frame_decoded.emit(frame, timestamp, clip_id)
-                return
+            else:
+                with VideoFileClip(filepath) as clip:
+                    # Check again before get_frame (most expensive operation)
+                    if self.current_tasks.get(clip_id) != task:
+                        return
+                    timestamp = max(0.0, min(timestamp, clip.duration or 0.0))
+                    frame = clip.get_frame(timestamp).copy()
 
-            # Handle video
-            with VideoFileClip(filepath) as clip:
-                # Check again before get_frame (most expensive operation)
-                if self._current_task != task_id:
-                    return
-
-                timestamp = max(0.0, min(timestamp, clip.duration or 0.0))
-                frame = clip.get_frame(timestamp).copy()
-
-                # Final check before emitting
-                if self._current_task == task_id:
-                    self.frame_decoded.emit(frame, timestamp, clip_id)
+            current = self.current_tasks.get(clip_id)
+            # A slow camera can lag the playhead. Show completed frames while
+            # playing, but never after the underlying source has changed.
+            if current == task or (isinstance(filepath, tuple) and current and current[0] == filepath):
+                self.frame_decoded.emit(frame, timestamp, clip_id)
         except Exception as e:
             print(f"[SeekDecodeWorker Error] {e}")
 
@@ -5847,21 +4771,13 @@ class VideoDecodeWorker(QObject):
             if not self.filepath or not os.path.exists(self.filepath):
                 return
 
-            ext = os.path.splitext(self.filepath)[1].lower()
             frame_duration = 1.0 / self.fps
 
             # Handle images - emit same frame repeatedly
-            if ext in IMAGE_EXTS:
-                img = QImage(self.filepath)
-                if img.isNull():
+            if os.path.splitext(self.filepath)[1].lower() in IMAGE_EXTS:
+                frame = load_image_frame(self.filepath)
+                if frame is None:
                     return
-                img = img.convertToFormat(QImage.Format_RGB888)
-                # Rows are padded to a 4-byte boundary, so stride by
-                # bytesPerLine and trim the padding.
-                frame = np.frombuffer(img.bits(), dtype=np.uint8).reshape(
-                    img.height(), img.bytesPerLine()
-                )[:, :img.width() * 3].reshape(
-                    img.height(), img.width(), 3).copy()
 
                 self._first_frame = (self.start_time, frame)
 
@@ -6014,27 +4930,8 @@ class _AudioPlayer(QObject):
 
     def set_muted(self, muted: bool):
         self._muted = bool(muted)
-        for player, audio_output, clip in self.clip_players.values():
+        for _, audio_output, _ in self.clip_players.values():
             audio_output.setMuted(self._muted)
-
-    def is_muted(self) -> bool:
-        return self._muted
-
-    def _get_active_clips_at_time(self, timeline_time: float):
-        """Return clips that are active at the given timeline time."""
-        active = []
-        for clip in self.timeline.clips.values():
-            if clip.is_disabled:
-                continue
-            clip_start = float(clip.start_time)
-            in_point = float(clip.in_point)
-            out_point = float(clip.out_point)
-            clip_length = max(0.0, out_point - in_point)
-            if clip_length <= 0:
-                continue
-            if clip_start <= timeline_time < (clip_start + clip_length):
-                active.append(clip)
-        return active
 
     def play(self, timeline_time: float):
         """Start playback."""
@@ -6077,9 +4974,9 @@ class _AudioPlayer(QObject):
         if not self.is_playing:
             return
 
-        active_clips = self._get_active_clips_at_time(timeline_time)
+        active_clips = self.timeline.clips_at_time(timeline_time)
         active_ids = {c.member_id for c in active_clips}
-        upcoming_clips = self._get_active_clips_at_time(
+        upcoming_clips = self.timeline.clips_at_time(
             timeline_time + self.LOOKAHEAD_S)
         upcoming_ids = {c.member_id for c in upcoming_clips} - active_ids
 
@@ -6129,8 +5026,8 @@ class _AudioPlayer(QObject):
         filepath = clip.filepath
         if not filepath or not os.path.exists(filepath):
             return
-        if clip.member_type == 'image':
-            return  # Images have no audio
+        if clip.member_type in ('image', '3d_camera'):
+            return
 
         player = QMediaPlayer(self)
         audio_output = QAudioOutput(self)
@@ -6144,15 +5041,7 @@ class _AudioPlayer(QObject):
         player._ap_drift_count = 0
         player._ap_start_kind = 'cold'
 
-        # Apply clip and track volumes
-        clip_volume = clip.member_config.get('volume', 100) / 100.0
-        track_configs = self.studio.track_control_panel.get_config()
-        track_vol = 1.0
-        if clip.track_index < len(track_configs):
-            track_vol = track_configs[clip.track_index].get(
-                'volume', 100
-            ) / 100.0
-        audio_output.setVolume(clip_volume * track_vol)
+        audio_output.setVolume(clip.effective_volume() / 100.0)
         audio_output.setMuted(self._muted)
 
         player.setAudioOutput(audio_output)

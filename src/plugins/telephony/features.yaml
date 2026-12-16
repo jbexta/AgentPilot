@@ -1,0 +1,204 @@
+desc: Phone calls held by live agents. A carrier (Telnyx or Twilio) places and receives
+  calls and bridges them to OpenAI's SIP endpoint, and a local webhook listener, published
+  through a Cloudflare quick tunnel, follows the calls.
+Telephony page:
+  desc: Settings > Telephony holds the provider, From number, agents, call opener,
+    auto-accept delay, OpenAI project ID, allowed countries, Telnyx connection, setup
+    buttons, public URL and port, and the call rules. Edits save to the app config.
+  defaults:
+    desc: Telephony starts off, with the default call opener, GB as the allowed country
+      and port 8765.
+  saves settings:
+    desc: Editing a field saves it under `telephony.` in the app config.
+  agent choices:
+    desc: Call with agent and Answer with agent list only agents that have a live
+      agent member.
+  From number choices:
+    desc: The From number lists the provider's caller IDs, falling back to the saved
+      number when there are none.
+  public URL:
+    desc: Shows the current tunnel URL, read-only.
+  allowed countries applied:
+    desc: Changing the allowed countries applies them to the provider once typing
+      has paused.
+  setup buttons:
+    desc: Set up Telnyx and Set up Twilio run the provider's setup.
+  Rules:
+    desc: Rules pick the live agent for a call by direction (Incoming or Outgoing)
+      and contacts, including unsaved numbers. The first matching rule wins.
+    add:
+      desc: The Add button adds an Incoming rule with no contacts and saves it.
+    delete:
+      desc: The Delete button removes the selected rule and saves it.
+Telephony manager:
+  load():
+    desc: Loads a provider per telephony module and declares the secrets each one
+      needs on the Secrets page.
+  take_over():
+    desc: A rebuilt manager keeps the pending and live calls, the tunnel URL and
+      the handled sessions.
+  state:
+    desc: Values the app manages itself, like the OpenAI webhook's id and secret,
+      are kept in their own settings row, merged on save.
+  sip_uri():
+    desc: Calls are bridged to `sip:<OpenAI project id>@sip.api.openai.com` over
+      TLS.
+  allowed_countries():
+    desc: The allowed countries setting as upper-case ISO codes, blanks ignored,
+      GB by default.
+  contact():
+    desc: Finds the contact whose phone number matches a number or SIP address,
+      comparing the last 9 digits. None when no contact matches.
+  rule_agent():
+    desc: The agent of the first rule for a direction covering a contact, or unsaved
+      numbers for a number that isn't a contact.
+  caller_ids():
+    desc: The provider's caller IDs, none without a provider, and a warning and none
+      when listing fails.
+  start_call():
+    desc: Places a call from the From number, held by the given agent, the first
+      Outgoing rule's agent or Call with agent. Returns a future of the call's
+      workflow.
+    not set up:
+      desc: Without a provider, a tunnel URL, a From number or an agent, it warns
+        what's missing and places no call.
+    placed:
+      desc: The agent's SIP leg is dialled with a token header that matches it to
+        OpenAI's incoming webhook, and the call is tracked.
+    failed:
+      desc: A provider error shows "Call failed" and the call's future resolves to
+        None.
+    retry:
+      desc: A connection failure is retried once after 3 seconds.
+  telephony_call():
+    desc: Agent tool to phone a contact by name or a number with a purpose, held by
+      a named live agent. Returns the transcript per speaker, then the work of chats
+      the call delegated to. Unknown contacts, numbers, agents and failed calls are
+      errors.
+  on_openai_incoming():
+    desc: Handles each OpenAI session once. A session carrying the token of a call
+      placed is answered by its agent with the call opener. Any other is an incoming
+      call.
+  Incoming call box:
+    desc: An incoming call shows a box naming the caller, or their contact name, with
+      Answer and Reject.
+    answer:
+      desc: Answer accepts the call with the Incoming rule's agent or Answer with
+        agent, telling it to greet the caller.
+    reject:
+      desc: Reject rejects the session.
+    auto-accept:
+      desc: Calls an Incoming rule covers are answered automatically after the
+        Auto-accept delay.
+  answer():
+    desc: Accepts a session with a live agent's config and runs it as a background
+      chat, saving the caller on the chat.
+    no agent:
+      desc: Without an agent it warns and rejects the call.
+    no live agent member:
+      desc: An agent without a Live Agent member is refused and the call rejected.
+    accept fails:
+      desc: An error accepting the session is shown.
+  on_provider_event():
+    desc: Follows the provider's call events.
+    answered:
+      desc: When the agent's leg answers, the contact is rung and joined to it, once.
+        A failure to ring them hangs up the agent.
+    incoming:
+      desc: An incoming call is transferred to OpenAI's SIP endpoint with the caller's
+        number in a header.
+    ended:
+      desc: When a leg ends, a call the agent never joined resolves to None and the
+        other leg is hung up.
+  register_public_url():
+    desc: Points OpenAI's call webhook and the provider's at a new tunnel URL. A missing
+      endpoint is recreated, replacing stale ones, and its secret saved. Failures are
+      shown as warnings.
+  apply_allowed_countries():
+    desc: Permits calls to the allowed countries on the provider, when one with
+      credentials is set. Failures are shown as warnings.
+  setup_telnyx():
+    desc: Creates the Telnyx voice application and saves its connection ID, then
+      asks for a number to verify as caller ID, verified by an SMS code. Needs the
+      Telnyx API key, and reports what it did or why it failed.
+  setup_twilio():
+    desc: Enables the allowed countries and points the From number at the webhook,
+      then asks for a number to verify as caller ID, with a code to enter when Twilio
+      calls. Needs the Twilio credentials, and reports what it did or why it failed.
+Telnyx:
+  requests:
+    desc: Calls the Telnyx v2 API with the API key as a bearer token, returning the
+      response's data. Errors raise with Telnyx's error list.
+  create_application():
+    desc: Reuses or creates the outbound voice profile and the AgentPilot voice application
+      bound to it, with the tunnel's webhook URL. Returns the application's id.
+  ensure_allowed_countries():
+    desc: Adds the allowed countries to the outbound profile's whitelist, only updating
+      it when something is missing.
+  caller_ids():
+    desc: The numbers the account owns, plus verified numbers.
+  number verification:
+    desc: Requests an SMS code for a number, and submits the code.
+  register_webhook():
+    desc: Points the connection's webhook at the tunnel, when there's a connection
+      ID.
+  calls:
+    desc: Dials the agent's SIP address over TLS with SRTP and the custom headers,
+      rings the contact linked to the agent leg and bridged on answer, transfers incoming
+      calls to the SIP address and hangs up.
+  verify_webhook():
+    desc: Checks a webhook's Ed25519 signature of `timestamp|body` with the account's
+      public key, refusing bad signatures and ones older than 5 minutes. Without
+      a public key webhooks are accepted.
+  parse_webhook():
+    desc: Maps call.initiated to incoming or started, call.answered to answered and
+      call.hangup to ended, ignoring other events.
+Twilio:
+  requests:
+    desc: Calls the Twilio API for the account with basic auth. Errors raise with
+      Twilio's message.
+  TwiML:
+    desc: Builds the SIP address with `secure=true` and the headers as a query, and
+      the escaped TwiML that dials it.
+  ensure_allowed_countries():
+    desc: Enables voice dialing to the allowed countries.
+  caller_ids():
+    desc: The numbers the account owns and its verified caller IDs.
+  request_number_verification():
+    desc: Asks Twilio to call a number to verify it, returning the code to enter.
+  register_webhook():
+    desc: Points the From number's voice URL at the tunnel, when there's a From number.
+  calls:
+    desc: Dials the agent's SIP address with TwiML that rings the contact from the
+      From number, with status callbacks, and hangs up by completing the call.
+  verify_webhook():
+    desc: Checks a webhook's HMAC-SHA1 signature of the URL and sorted form fields
+      with the auth token. Without a token webhooks are refused.
+  parse_webhook():
+    desc: Maps a finished call status (completed, busy, failed, no-answer, canceled)
+      to ended, ignoring the others.
+Webhook daemon:
+  desc: Serves the call webhooks on localhost while a provider is set, and publishes
+    them through a Cloudflare quick tunnel registered with OpenAI and the provider.
+  listener follows the provider:
+    desc: The listener starts on the configured port when a provider is set and
+      stops when it's cleared.
+  health:
+    desc: /health answers ok.
+  provider webhooks:
+    desc: /telephony/<provider> passes JSON or form events to the manager once the
+      provider verifies them. Unverified webhooks and unknown providers get 403.
+  Twilio voice:
+    desc: /twilio/voice answers a verified inbound Twilio call with TwiML that dials
+      OpenAI, refuses unverified ones, and rejects calls without Twilio.
+  OpenAI webhooks:
+    desc: /openai unwraps OpenAI's signed event and hands a live incoming call to the
+      manager without waiting, ignoring other events.
+  tunnel reopened:
+    desc: A tunnel whose process exits is forgotten and reopened.
+  tunnel reachability:
+    desc: The tunnel is only registered once its /health answers, resolving its
+      hostname over Cloudflare's DNS-over-HTTPS.
+Carriers:
+  desc: A module type for phone call providers, loaded from the plugin's carriers
+    folder.

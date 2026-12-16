@@ -40,5 +40,6 @@ class FilterWidget(QWidget):
         def __init__(self, text):
             super().__init__()
             self.setCheckable(True)
+            self.setFlat(True)
             self.setText(text.title())
             self.setProperty('class', 'filter-button')

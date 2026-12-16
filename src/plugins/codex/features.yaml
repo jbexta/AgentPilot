@@ -1,0 +1,86 @@
+desc: Runs OpenAI Codex as a workflow member through the official `codex app-server`,
+  with its member settings.
+Codex member:
+  desc: A workflow member that runs a Codex thread in a working dir, streaming its
+    messages, reasoning and tool calls into the chat, and resuming the thread on
+    the next turn.
+  not installed:
+    desc: Without the `codex` CLI, the turn shows a system message saying how to
+      install it.
+  settings:
+    desc: Starting, resuming or forking a thread passes the member's working dir,
+      approval policy, sandbox, model and system message (as developer instructions),
+      and each turn its reasoning effort. The ChatGPT login (forced by default) and
+      the app tools' MCP server are passed as `-c` config overrides.
+  threads:
+    desc: The first turn starts a thread in the working dir, and later turns resume
+      it, without loading its history. A thread that can't be resumed is replaced
+      by a new one.
+  branches:
+    desc: On a branch that left the thread before its latest turn, the thread is
+      forked after the branch's last turn, so Codex doesn't see the other branch.
+  messages:
+    desc: Codex's messages become assistant messages and its reasoning thinking messages,
+      skipping empty ones.
+  tool calls:
+    desc: Commands, file changes, MCP tool calls and web searches are shown as tool
+      call bubbles, once each, with their result when they complete. A command is
+      shown without Codex's shell wrapper (`/bin/bash -lc '…'`), with its non-zero
+      exit code added to its output, a file change shows the diff of its first
+      file, and an MCP tool call's result is its text.
+  diffs:
+    desc: A unified diff is split into the old and new text of its hunks. A diff
+      without hunks is the new file's content.
+  approvals:
+    desc: When Codex asks to run a command or change files, its bubble shows accept
+      and reject buttons, with Codex's reason as the prompt.
+    approve:
+      desc: Accepting lets Codex go ahead.
+    reject:
+      desc: Rejecting declines the request.
+    no approval available:
+      desc: In a run with nowhere to ask the user, the request is declined.
+    stopped while asking:
+      desc: Stopping the run while a request waits cancels it.
+    other requests:
+      desc: Requests other than approvals and questions get no answer.
+  questions:
+    desc: When Codex asks the user questions, they're shown in a question bubble,
+      and each answer is sent back under its question's id. Questions left unanswered,
+      e.g. when the run is stopped, are left out.
+  errors:
+    desc: An error Codex won't retry is shown as a system message, and a failed turn
+      adds one saying it stopped, with the error.
+  exited early:
+    desc: If Codex exits before finishing the turn, the turn fails with an error.
+  stop button:
+    desc: Stopping the run interrupts the turn, disconnects Codex and kills the processes
+      it started.
+  app tools:
+    desc: The selected app tools are served over the app's MCP server for the run,
+      and removed from it afterwards.
+  queue_message():
+    desc: A message sent while a turn is running steers the turn with it, and is
+      shown as a user message. Without a running turn, or once the turn has ended,
+      it returns False.
+  worktree guard:
+    desc: In a chat isolated in a git worktree, approval requests for commands and
+      file changes that would touch the main checkout, or grant writing to it, are
+      declined, and the Danger
+      full access sandbox is lowered to Workspace write so writes stay in the worktree.
+Codex settings:
+  desc: The settings of a Codex member in the workflow editor.
+  working dir:
+    desc: A directory picker, `{{ cwd }}` by default, the working dir of the chat's
+      project.
+  options:
+    desc: Switches for Use subscription login, on by default, and Share session,
+      off.
+  messages tab:
+    desc: Model (empty for the Codex default), Effort (switched on separately), Approval
+      policy, Sandbox and the system message.
+  tools tab:
+    desc: The list of app tools served to Codex.
+  chat bar:
+    desc: A chat with a single Codex member shows its Model, Approval and Effort
+      in the bar under the input.

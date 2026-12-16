@@ -1,18 +1,26 @@
 
+import asyncio
+import json
 from abc import abstractmethod
 
+import aiohttp
+import httpx
 from typing_extensions import override
 
 from gui import system
-from utils.helpers import set_module_type
+from utils import sql
+from utils.helpers import set_module_type, convert_model_json_to_obj
 from utils.helpers import BaseManager
+
+# Failures to reach a provider, so a retried request can't run twice
+CONNECTION_ERRORS = (
+    ConnectionError, aiohttp.ClientConnectorError,
+    httpx.ConnectError, httpx.ConnectTimeout,
+)
 
 
 @set_module_type(module_type='Managers')
 class ProviderManager(BaseManager):
-    def __init__(self, system, **kwargs):
-        super().__init__(system, **kwargs)
-
     @override
     def load(self):
         provider_classes = system.manager.modules.get_modules_in_folder(
@@ -22,6 +30,8 @@ class ProviderManager(BaseManager):
         for name, provider_class in provider_classes:
             if name not in self:
                 self[name] = provider_class(self)
+            elif hasattr(self[name], 'refresh_credentials'):
+                self[name].refresh_credentials()
     #     return
 
     #     model_res = sql.get_results("""
@@ -115,12 +125,138 @@ class Provider:
         'media_upload': 'media_upload',
     }
 
+    API_NAME = None
+
     def __init__(self, parent):
         self.parent = parent
+
+    def _get_api_key(self):
+        """Retrieve and resolve the provider's API key from DB."""
+        api_key = sql.get_scalar(
+            "SELECT api_key FROM apis WHERE LOWER(name) = ?",
+            (self.API_NAME,),
+        )
+        return system.manager.secrets.resolve_provider(api_key) if api_key is not None else None
+
+    def _headers(self, api_key):
+        return {
+            'Authorization': f'Bearer {api_key}',
+            'Content-Type': 'application/json',
+        }
+
+    def _prepare_model(self, model_obj):
+        """Return ``(model_name, api_key, arguments)`` for a model request,
+        with the model's stored params merged into ``model_params``."""
+        model_obj = convert_model_json_to_obj(model_obj)
+        model_params = {
+            **model_obj.get('model_params', {}),
+            **system.manager.models.get_model(model_obj),
+        }
+        arguments = {
+            k: v for k, v in model_params.items()
+            if k not in ('api_key', 'api_base')
+        }
+        return model_obj['_model_name'], model_params.get('api_key'), arguments
+
+    @staticmethod
+    def _media_url(value):
+        """Media upload fields store {"url": ..., "local_path": ...} --
+        extract just the URL before sending to the API."""
+        if not isinstance(value, str):
+            return value
+        try:
+            obj = json.loads(value)
+        except (json.JSONDecodeError, TypeError):
+            return value
+        if isinstance(obj, dict) and len(obj) == 2:
+            if 'url' in obj and 'local_path' in obj:
+                return obj['url']
+        return value
+
+    @staticmethod
+    def _queued(provider, request_id, model_name):
+        yield json.dumps({
+            'request_id': request_id,
+            'model_name': model_name,
+            'provider': provider,
+            'status': 'queued',
+        })
 
     @abstractmethod
     async def run_model(self, model_obj, **kwargs):
         pass
+
+    def resolve_schema(self, schema):
+        """Resolve complex JSON schemas into a single type.
+
+        Returns
+        -------
+        tuple
+            (resolved_schema_dict, is_nullable)
+        """
+        is_nullable = False
+
+        if 'anyOf' in schema or 'oneOf' in schema:
+            choices = schema.get('anyOf') or schema.get('oneOf')
+            valid_options = []
+
+            for choice in choices:
+                if choice.get('type') == 'null':
+                    is_nullable = True
+                else:
+                    valid_options.append(choice)
+
+            if valid_options:
+                inner_number = next(
+                    (c for c in valid_options
+                        if c.get('type') == 'number'), None
+                )
+                inner_integer = next(
+                    (c for c in valid_options
+                        if c.get('type') == 'integer'), None
+                )
+                inner_enum = next(
+                    (c for c in valid_options
+                        if c.get('enum')), None
+                )
+                inner_string = next(
+                    (c for c in valid_options
+                        if c.get('type') == 'string'), None
+                )
+                inner_array = next(
+                    (c for c in valid_options
+                        if c.get('type') == 'array'), None
+                )
+
+                chosen = valid_options[0]
+
+                if len(valid_options) == 2:
+                    if inner_number and inner_integer:
+                        chosen = inner_number
+                        if 'le' in schema:
+                            chosen['maximum'] = float(schema['le'])
+                        if 'ge' in schema:
+                            chosen['minimum'] = float(schema['ge'])
+                    elif inner_enum and inner_string:
+                        chosen = inner_enum
+                    elif inner_array and inner_string:
+                        chosen = inner_array
+
+                chosen_schema, inner_nullable = self.resolve_schema(
+                    chosen
+                )
+                return chosen_schema, (is_nullable or inner_nullable)
+
+            return {'type': 'null'}, True
+
+        elif 'allOf' in schema:
+            merged_schema = {}
+            for sub_schema in schema['allOf']:
+                resolved_sub, _ = self.resolve_schema(sub_schema)
+                merged_schema.update(resolved_sub)
+            return merged_schema, False
+
+        return schema, False
 
     async def get_request_status(self, model_name, request_id):
         """Return normalized status dict for a queued request.
@@ -144,6 +280,23 @@ class Provider:
             Downloadable media URLs.
         """
         raise NotImplementedError
+
+    async def wait_for_result(self, model_name, request_id):
+        """Poll a queued request until it completes, backing off from 2 to
+        10 seconds, and return its media URLs. A poll that can't reach the
+        provider is retried at the next one."""
+        delay = 2
+        while True:
+            try:
+                status = await self.get_request_status(model_name, request_id)
+            except CONNECTION_ERRORS:
+                status = {}
+            if status.get('status') == 'completed':
+                return await self.get_request_result(model_name, request_id)
+            if status.get('status') == 'failed':
+                raise RuntimeError(f"Media generation failed for {model_name}")
+            await asyncio.sleep(delay)
+            delay = min(delay * 1.5, 10)
     
     def convert_all_openapi_properties(self, properties, property_order=None, required_fields=None):
         if property_order is not None:
@@ -151,10 +304,7 @@ class Provider:
                 **{k: properties[k] for k in property_order if k in properties},
                 **properties
             }
-        
-        if not getattr(self, 'resolve_schema', None):
-            raise NotImplementedError(f"resolve_schema() method not implemented in {self.__class__.__name__}")
-        
+
         input_schema = []
         last_property = {}
         row_key_counter = 0

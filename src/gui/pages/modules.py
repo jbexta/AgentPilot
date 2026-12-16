@@ -1,13 +1,18 @@
-from PySide6.QtGui import Qt
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QWidget, QMessageBox, QSizePolicy
+import sys
+
+from PySide6.QtGui import Qt, QPainter
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QWidget, QMessageBox, QSizePolicy, QTreeWidgetItemIterator, QStyle, QStyleOption
 
 from gui import system
 from gui.widgets.config_widget import ConfigWidget
 from gui.widgets.config_db_tree import ConfigDBTree
 from gui.widgets.config_fields import ConfigFields
 from gui.widgets.config_joined import ConfigJoined
-from gui.gui_utils.helpers import find_main, set_style_property
-from gui.gui_utils.layouts import CVBoxLayout, CHBoxLayout
+from gui.gui_utils.helpers import (
+    find_main, safe_single_shot, save_table_config, set_style_property,
+)
+from gui.gui_utils.layouts import CVBoxLayout
+from gui.gui_utils.style import is_native_style
 from gui.gui_utils.icon_button import IconButton
 from gui.gui_utils.frameless_resize_mixin import FramelessResizeMixin
 from utils import sql
@@ -18,7 +23,7 @@ from utils.helpers import display_message, set_module_type
 class Page_Module_Settings(ConfigDBTree):
     display_name = 'Modules'
     icon_path = ":/resources/icon-jigsaw.png"
-    page_type = 'main'  # either 'settings', 'main', or 'any' ('any' means it can be pinned between main and settings)
+    page_type = 'hidden'  # either 'settings', 'main', or 'any' ('any' means it can be pinned between main and settings)
 
     def __init__(self, parent):
         super().__init__(
@@ -72,18 +77,47 @@ class Page_Module_Settings(ConfigDBTree):
             "SELECT id FROM modules WHERE COALESCE(json_extract(config, '$.enabled'), 1) = 0",
             return_type='list'
         )
-        self.tree._disabled_ids = disabled_ids
+        readonly_ids = sql.get_results(
+            "SELECT id FROM modules WHERE baked = 1",
+            return_type='list'
+        ) if getattr(sys, 'frozen', False) else []
+        self.tree._disabled_ids = readonly_ids  # painted dimmed
+
+        iterator = QTreeWidgetItemIterator(self.tree)
+        while item := iterator.value():
+            item_data = item.data(0, Qt.UserRole)
+            if isinstance(item_data, dict) and item_data.get('id') in disabled_ids:
+                font = item.font(0)
+                font.setStrikeOut(True)
+                item.setFont(0, font)
+            iterator += 1
 
     def unbake_item(self):
         item_id = self.get_selected_item_id()
         if not item_id:
             return
         sql.execute('UPDATE modules SET baked = 0 WHERE id = ?', (item_id,))
+        save_table_config('modules', item_id, sql.get_scalar(
+            'SELECT config FROM modules WHERE id = ?', (item_id,)))
         self.load()
+
+    def set_item_name(self, item_id, name):
+        old_name = sql.get_scalar('SELECT name FROM modules WHERE id = ?', (item_id,))
+        old_path = get_module_abs_path(item_id)
+        super().set_item_name(item_id, name)
+        new_path = get_module_abs_path(item_id)
+        if new_path == old_path or not new_path.is_file():
+            return
+
+        old_path.unlink(missing_ok=True)
+        # Otherwise reload_modules sees the old file deleted and deletes this row
+        for controller in system.manager.modules.type_controllers.values():
+            if controller.get(old_name, (None,))[0] == item_id:
+                del controller[old_name]
 
     def bake_item(self, force=False, item_id=None):
         item_id = item_id or self.get_selected_item_id()
-        if not item_id:
+        if not item_id or getattr(sys, 'frozen', False):
             return
 
         file_path = get_module_abs_path(item_id)
@@ -120,17 +154,21 @@ class Page_Module_Settings(ConfigDBTree):
                 icon=QMessageBox.Critical,
             )
     
-    def on_context_menu(self, menu):
+    def context_menu_items(self):
         item_id = self.get_selected_item_id()
         if not item_id:
-            return
+            return []
         enabled = sql.get_scalar(
             "SELECT COALESCE(json_extract(config, '$.enabled'), 1) FROM modules WHERE id = ?",
             (item_id,)
         )
-        menu.addSeparator()
-        btn = menu.addAction('Enable' if not enabled else 'Disable')
-        btn.triggered.connect(lambda: self.toggle_module_enabled(item_id, enabled))
+        return [
+            {'type': 'separator'},
+            {
+                'text': 'Enable' if not enabled else 'Disable',
+                'target': lambda: self.toggle_module_enabled(item_id, enabled),
+            },
+        ]
 
     def toggle_module_enabled(self, module_id, currently_enabled):
         new_val = 0 if currently_enabled else 1
@@ -199,33 +237,7 @@ class Module_Config_Widget(ConfigJoined):
                     'row_key': 0,
                 },
                 {
-                    'text': '',
-                    'key': 'toggle_description',
-                    'type': 'button_toggle',
-                    # 'checkable': True,
-                    'default': False,
-                    'icon_path': ':/resources/icon-description.png',
-                    'tooltip': 'Toggle description',
-                    'label_position': None,
-                    'row_key': 0,
-                },
-                {
-                    'text': 'Description',
-                    'type': str,
-                    'default': '',
-                    'num_lines': 10,
-                    'stretch_x': True,
-                    'stretch_y': True,
-                    'transparent': True,
-                    'visibility_predicate': lambda fields: fields.config.get('toggle_description', False),
-                    'placeholder_text': 'Description',
-                    'gen_block_folder_name': 'todo',
-                    'wrap_text': True,
-                    'monospaced': True,
-                    'label_position': None,
-                },
-                {
-                    'text': 'Load on startup',
+                    'text': 'Enabled',
                     'type': bool,
                     'default': True,
                     'row_key': 1,
@@ -267,15 +279,11 @@ class Module_Config_Widget(ConfigJoined):
             self.lbl_status = QLabel(self)
             self.lbl_status.setProperty("class", 'dynamic_color')
             self.lbl_status.setMaximumWidth(250)
-            self.lbl_status.move(40, 30)
-        
-        def update_config(self):
-            module_id = self.get_item_id()
-            module_metadata = sql.get_scalar('SELECT metadata FROM modules WHERE id = ?', (module_id,), load_json=True)
-            module_hash = module_metadata.get('hash')
 
-            super().update_config()
-        
+        def resizeEvent(self, event):
+            super().resizeEvent(event)
+            self.lbl_status.move(self.width() - self.lbl_status.width() - 6, 30)
+
         def get_item_id(self):
             return self.parent.parent.get_selected_item_id()
         
@@ -283,6 +291,11 @@ class Module_Config_Widget(ConfigJoined):
             super().load()
 
             module_id = self.get_item_id()
+            is_baked = sql.get_scalar('SELECT baked FROM modules WHERE id = ?', (module_id,)) == 1
+            readonly = is_baked and getattr(sys, 'frozen', False)
+            self.name_wgt.setReadOnly(readonly)
+            self.data_wgt.setReadOnly(readonly)
+
             # module_metadata = system.manager.modules.get_cell(module_id, 'metadata')
             module_metadata = sql.get_scalar('SELECT metadata FROM modules WHERE id = ?', (module_id,), load_json=True)
             if not module_metadata:
@@ -290,11 +303,8 @@ class Module_Config_Widget(ConfigJoined):
                 return
 
             module_hash = module_metadata.get('hash')
-            is_baked = sql.get_scalar('SELECT baked FROM modules WHERE id = ?', (module_id,)) == 1
             is_loaded = False  # module_id in system.manager.modules.loaded_module_hashes
             if is_baked:
-                baked_hash = sql.get_scalar('SELECT uuid FROM modules WHERE id = ?', (module_id,))
-
                 self.set_status('Baked')
                 
             elif is_loaded:
@@ -307,6 +317,12 @@ class Module_Config_Widget(ConfigJoined):
             else:
                 self.set_status('Unloaded')
 
+        def update_config(self):
+            was_enabled = self.config.get('enabled', True)
+            super().update_config()
+            if self.config['enabled'] != was_enabled:
+                safe_single_shot(0, find_main().main_pages.reload_modules)
+
         def set_status(self, status, text=None):
             if text is None:
                 text = status
@@ -314,6 +330,8 @@ class Module_Config_Widget(ConfigJoined):
             self.load_button_wgt.setVisible(can_reimport)
             self.unload_button_wgt.setVisible(status == 'Loaded')
             self.lbl_status.setText(text)
+            self.lbl_status.adjustSize()
+            self.lbl_status.move(self.width() - self.lbl_status.width() - 6, 30)
             set_style_property(self.lbl_status, 'status', status)
 
         def reimport(self):
@@ -481,6 +499,8 @@ class PageEditor(FramelessResizeMixin, ConfigWidget):
         self.module_name = module_name
         self.layout = CVBoxLayout(self)
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setProperty('class', 'central')
         self.init_frameless_resize()
         self.setMinimumSize(300, 200)
         self.resize(500, self.main.height())
@@ -512,6 +532,7 @@ class PageEditor(FramelessResizeMixin, ConfigWidget):
             size=20,
             icon_size_percent=0.65,
         )
+        self.btn_close.setProperty('borderless', True)
         self.btn_close.clicked.connect(self.close)
         self.titlebar_layout.addSpacing(self.btn_close.width() + 10)
         self.layout.addWidget(self.titlebar)
@@ -539,6 +560,7 @@ class PageEditor(FramelessResizeMixin, ConfigWidget):
             icon_size_percent=0.86,
             tooltip='New chat',
         )
+        self.btn_new_chat.setProperty('borderless', True)
         self.btn_new_chat.clicked.connect(self.tasks_tree.add_item)
         self.btn_new_chat.hide()
 
@@ -596,20 +618,39 @@ class PageEditor(FramelessResizeMixin, ConfigWidget):
         self._snap_to_main()
         super().showEvent(event)
 
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        if is_native_style():
+            painter.fillRect(self.rect(), self.palette().window())
+            return
+        option = QStyleOption()
+        option.initFrom(self)
+        self.style().drawPrimitive(QStyle.PE_Widget, option, painter, self)
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self.btn_close.move(self.width() - self.btn_close.width() - 11, 4)
+        self.position_buttons()
+
+    def apply_margin(self, margin):
+        self.layout.setContentsMargins(margin, margin, margin, margin)
+        self.position_buttons()
+
+    def position_buttons(self):
+        margins = self.layout.contentsMargins()
+        y = 4 + margins.top()
+        self.btn_close.move(
+            self.width() - self.btn_close.width() - 11 - margins.right(), y)
         self.btn_close.raise_()
         self.btn_new_chat.move(
-            self.btn_close.x() - self.btn_new_chat.width() - 4, 4)
+            self.btn_close.x() - self.btn_new_chat.width() - 4, y)
         self.btn_new_chat.raise_()
 
     def load(self):
         project_id = sql.get_scalar(
-            "SELECT id FROM projects WHERE name = 'Application'",
+            "SELECT id FROM projects WHERE name = 'Agent Pilot'",
         )
         app_config = sql.get_scalar(
-            "SELECT config FROM projects WHERE name = 'Application'",
+            "SELECT config FROM projects WHERE name = 'Agent Pilot'",
             load_json=True,
         )
         if not app_config:

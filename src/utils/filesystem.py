@@ -1,5 +1,5 @@
+import functools
 import json
-import logging
 import os
 import sys
 import yaml
@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 
+@functools.cache
 def get_application_path() -> str:
     """
     Gets the application's root directory.
@@ -165,19 +166,3 @@ def unsimplify_path(path):
         abs_path = path
 
     return abs_path
-
-
-def simplify_path(path):
-    if path == '':
-        return ''
-    abs_path = os.path.abspath(path)
-    exe_dir = get_application_path()
-
-    if abs_path.startswith(exe_dir):
-        rel_path = os.path.relpath(abs_path, exe_dir)
-        simp_path = '.' + os.sep + rel_path
-    else:
-        simp_path = abs_path
-
-    logging.debug(f'Simplified {path} to {simp_path}')
-    return simp_path

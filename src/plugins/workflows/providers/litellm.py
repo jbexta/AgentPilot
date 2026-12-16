@@ -5,7 +5,6 @@ import re
 from typing import List, Dict, Any, Optional
 
 from PySide6.QtWidgets import QMessageBox
-import instructor
 from pydantic import create_model
 
 from gui import system
@@ -19,6 +18,68 @@ LIVE_VOICES = [
     'alloy', 'ash', 'ballad', 'beacon', 'bossa', 'cedar', 'cinder', 'coral',
     'delta', 'echo', 'gleam', 'marin', 'meridian', 'quartz', 'ripple', 'sage',
     'shimmer', 'stone', 'tempo', 'verse', 'vesper', 'willow',
+]
+
+CHAT_INPUT_SCHEMA = [
+    {
+        'text': 'Temperature',
+        'key': 'temperature',
+        'type': 'float',
+        'has_toggle': True,
+        'label_width': 125,
+        'minimum': 0.0,
+        'maximum': 1.0,
+        'step': 0.05,
+        'default': 0.6,
+        'row_key': 'A',
+    },
+    {
+        'text': 'Presence penalty',
+        'key': 'presence_penalty',
+        'type': 'float',
+        'has_toggle': True,
+        'label_width': 140,
+        'minimum': -2.0,
+        'maximum': 2.0,
+        'step': 0.2,
+        'default': 0.0,
+        'row_key': 'A',
+    },
+    {
+        'text': 'Top P',
+        'key': 'top_p',
+        'type': 'float',
+        'has_toggle': True,
+        'label_width': 125,
+        'minimum': 0.0,
+        'maximum': 1.0,
+        'step': 0.05,
+        'default': 1.0,
+        'row_key': 'B',
+    },
+    {
+        'text': 'Frequency penalty',
+        'key': 'frequency_penalty',
+        'type': 'float',
+        'has_toggle': True,
+        'label_width': 140,
+        'minimum': -2.0,
+        'maximum': 2.0,
+        'step': 0.2,
+        'default': 0.0,
+        'row_key': 'B',
+    },
+    {
+        'text': 'Max tokens',
+        'key': 'max_tokens',
+        'type': 'integer',
+        'has_toggle': True,
+        'label_width': 125,
+        'minimum': 1,
+        'maximum': 999999,
+        'step': 1,
+        'default': 100,
+    },
 ]
 
 
@@ -133,21 +194,20 @@ class LitellmProvider(Provider):
         model_obj['model_params'] = {**model_obj.get('model_params', {}), **model_s_params}
         model_obj['model_params'] = {k: v for k, v in model_obj['model_params'].items() if k in self.ACCEPTED_KEYS_WITH_API}
 
-        from litellm import completion
-        client = instructor.from_litellm(completion)
+        from litellm import acompletion
 
         model_name = model_obj['_model_name']
         model_params = model_obj.get('model_params', {})
         messages = kwargs.get('messages', [])
 
-        resp = client.chat.completions.create(
+        resp = await acompletion(
             model=model_name,
             messages=messages,
-            response_model=pydantic_model,
+            response_format=pydantic_model,
             **(model_params or {}),
         )
-        assert isinstance(resp, pydantic_model)
-        return resp.json()
+        content = resp.choices[0].message.content
+        return pydantic_model.model_validate_json(content).model_dump_json()
 
     def sync_models(self):
         # return
@@ -198,78 +258,6 @@ class LitellmProvider(Provider):
                 case_insensitive=True,
             )
 
-            # Define generic chat model input schema
-            chat_input_schema = [
-                # {
-                #     'text': 'Model name',
-                #     'key': 'model_name',
-                #     'type': 'text',
-                #     'label_width': 125,
-                #     'width': 265,
-                #     'tooltip': 'The name of the model to send to the API',
-                #     'default': '',
-                # },
-                {
-                    'text': 'Temperature',
-                    'key': 'temperature',
-                    'type': 'float',
-                    'has_toggle': True,
-                    'label_width': 125,
-                    'minimum': 0.0,
-                    'maximum': 1.0,
-                    'step': 0.05,
-                    'default': 0.6,
-                    'row_key': 'A',
-                },
-                {
-                    'text': 'Presence penalty',
-                    'key': 'presence_penalty',
-                    'type': 'float',
-                    'has_toggle': True,
-                    'label_width': 140,
-                    'minimum': -2.0,
-                    'maximum': 2.0,
-                    'step': 0.2,
-                    'default': 0.0,
-                    'row_key': 'A',
-                },
-                {
-                    'text': 'Top P',
-                    'key': 'top_p',
-                    'type': 'float',
-                    'has_toggle': True,
-                    'label_width': 125,
-                    'minimum': 0.0,
-                    'maximum': 1.0,
-                    'step': 0.05,
-                    'default': 1.0,
-                    'row_key': 'B',
-                },
-                {
-                    'text': 'Frequency penalty',
-                    'key': 'frequency_penalty',
-                    'type': 'float',
-                    'has_toggle': True,
-                    'label_width': 140,
-                    'minimum': -2.0,
-                    'maximum': 2.0,
-                    'step': 0.2,
-                    'default': 0.0,
-                    'row_key': 'B',
-                },
-                {
-                    'text': 'Max tokens',
-                    'key': 'max_tokens',
-                    'type': 'integer',
-                    'has_toggle': True,
-                    'label_width': 125,
-                    'minimum': 1,
-                    'maximum': 999999,
-                    'step': 1,
-                    'default': 100,
-                },
-            ]
-
             live_input_schema = [
                 {
                     'text': 'Voice',
@@ -301,7 +289,7 @@ class LitellmProvider(Provider):
 
             # Map model kinds to their input schemas
             kind_input_schemas = {
-                'CHAT': chat_input_schema,
+                'CHAT': CHAT_INPUT_SCHEMA,
             }
 
             api_ids = sql.get_results(f'SELECT json_extract(config, "$.litellm_prefix"), id FROM apis', return_type='dict')

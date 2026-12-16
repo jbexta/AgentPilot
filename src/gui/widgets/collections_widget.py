@@ -3,13 +3,13 @@ import os
 from functools import partial
 
 from PySide6.QtCore import Qt, QUrl
-from PySide6.QtGui import QCursor, QDrag, QIcon, QPixmap
+from PySide6.QtGui import QDrag
 from PySide6.QtWidgets import (
-    QAbstractItemView, QFileDialog, QMenu, QMessageBox,
+    QAbstractItemView, QFileDialog, QMessageBox,
     QTreeWidgetItem,
 )
 
-from gui.gui_utils.helpers import colorize_pixmap
+from gui.gui_utils.custom_menu import CustomMenu
 from gui.gui_utils.base_tree_widget import BaseTreeWidget
 from gui.gui_utils.media_icon_list_widget import MediaIconListWidget
 from gui.widgets.config_db_tree import ConfigDBTree
@@ -271,6 +271,8 @@ class CollectionsWidget(ConfigDBTree):
             self.load()
 
     def _ensure_collection(self):
+        sql.define_table('project_collections')
+        sql.define_table('project_collection_items', relations=['collection_id'])
         collection_ids = sql.get_results(
             "SELECT id FROM project_collections ORDER BY ordr, id",
             return_type='list')
@@ -308,17 +310,20 @@ class CollectionsWidget(ConfigDBTree):
         self.load()
 
     def show_collections_menu(self):
-        menu = QMenu(self)
-        for collection_id, name in self.get_collections():
-            action = menu.addAction(name)
-            action.setCheckable(True)
-            action.setChecked(collection_id == self.current_collection_id)
-            action.triggered.connect(partial(self.set_collection, collection_id))
-        menu.addSeparator()
-        menu.addAction('New Collection').triggered.connect(self.new_collection)
-        menu.addAction('Rename Collection').triggered.connect(self.rename_collection)
-        menu.addAction('Delete Collection').triggered.connect(self.delete_collection)
-        menu.exec_(QCursor.pos())
+        CustomMenu().show_popup_menu(parent=self, schema=[
+            {
+                'text': name,
+                'target': partial(self.set_collection, collection_id),
+                'checkable': True,
+                'checked_state': collection_id == self.current_collection_id,
+            }
+            for collection_id, name in self.get_collections()
+        ] + [
+            {'type': 'separator'},
+            {'text': 'New Collection', 'target': self.new_collection},
+            {'text': 'Rename Collection', 'target': self.rename_collection},
+            {'text': 'Delete Collection', 'target': self.delete_collection},
+        ])
 
     def new_collection(self):
         name, ok = get_text(self, 'New Collection', 'Enter a name for the collection:')
@@ -367,7 +372,7 @@ class CollectionsWidget(ConfigDBTree):
     def _apply_media_icons(self):
         for item in self.tree.items_mapping.values():
             icon_path = get_media_icon_path(media_type=item.text(2))
-            item.setIcon(0, QIcon(colorize_pixmap(QPixmap(icon_path))))
+            self.tree.set_colorized_icon(item, icon_path)
 
     def _recent_generation_files(self):
         """Return generated media files not yet in any collection, newest first."""

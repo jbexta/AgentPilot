@@ -2,8 +2,8 @@ import qasync
 import shiboken6
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QAbstractItemView, QLabel, QListWidget, QListWidgetItem, QMenu,
-    QMessageBox, QPlainTextEdit, QPushButton, QSplitter, QTabWidget, QWidget,
+    QAbstractItemView, QLabel, QListWidget, QListWidgetItem, QMessageBox,
+    QPlainTextEdit, QPushButton, QSplitter, QTabWidget, QWidget,
 )
 
 from gui.gui_utils.custom_menu import CustomMenu
@@ -213,22 +213,37 @@ class VcsPanel(QWidget):
                 return
             paths = self.paths(change_list)
             codes = [item.data(Qt.UserRole)[1] for item in items]
-            menu = QMenu(self)
-            if change_list is self.staged_list:
-                menu.addAction('Unstage').triggered.connect(
-                    lambda: self.tree_vcs.run_vcs(vcs.unstage, paths))
-            else:
-                menu.addAction('Stage').triggered.connect(
-                    lambda: self.tree_vcs.run_vcs(vcs.stage, paths))
-                if any(code != '??' and 'A' not in code and 'R' not in code for code in codes):
-                    menu.addAction('Revert Changes').triggered.connect(
-                        lambda: self.tree_vcs.revert_paths(paths))
+            staged = change_list is self.staged_list
             files = [path for path in paths if path.is_file()]
-            if len(files) == 1:
-                menu.addSeparator()
-                menu.addAction('Open File').triggered.connect(
-                    lambda: self.tree_vcs.tree.set_current_file(files[0]))
-            menu.exec(change_list.viewport().mapToGlobal(pos))
+            CustomMenu().show_popup_menu(
+                parent=self,
+                position=change_list.viewport().mapToGlobal(pos),
+                schema=[
+                    {
+                        'text': 'Unstage',
+                        'target': lambda: self.tree_vcs.run_vcs(vcs.unstage, paths),
+                        'visibility_predicate': staged,
+                    },
+                    {
+                        'text': 'Stage',
+                        'target': lambda: self.tree_vcs.run_vcs(vcs.stage, paths),
+                        'visibility_predicate': not staged,
+                    },
+                    {
+                        'text': 'Revert Changes',
+                        'target': lambda: self.tree_vcs.revert_paths(paths),
+                        'visibility_predicate': not staged and any(
+                            code != '??' and 'A' not in code and 'R' not in code
+                            for code in codes),
+                    },
+                    {'type': 'separator'},
+                    {
+                        'text': 'Open File',
+                        'target': lambda: self.tree_vcs.tree.set_current_file(files[0]),
+                        'visibility_predicate': len(files) == 1,
+                    },
+                ],
+            )
 
         def commit(self):
             message = self.message_edit.toPlainText().strip()
@@ -341,16 +356,27 @@ class VcsPanel(QWidget):
                 return
             sha = item.data(Qt.UserRole)
             subject = item.text().split('\n')[0]
-            menu = QMenu(self)
-            menu.addAction('Revert Commit').triggered.connect(lambda: self.confirm_run(
-                vcs.revert_commit, sha, 'Revert Commit',
-                f'Add a new commit that undoes "{subject}"?'))
-            if self.rel is None and self.commit_list.row(item) > 0:
-                menu.addAction('Roll Back to Here').triggered.connect(lambda: self.confirm_run(
-                    vcs.reset_to, sha, 'Roll Back to Here',
-                    f'Remove the commits after "{subject}" from the branch? '
-                    'Their changes are kept as staged changes.'))
-            menu.exec(self.commit_list.viewport().mapToGlobal(pos))
+            CustomMenu().show_popup_menu(
+                parent=self,
+                position=self.commit_list.viewport().mapToGlobal(pos),
+                schema=[
+                    {
+                        'text': 'Revert Commit',
+                        'target': lambda: self.confirm_run(
+                            vcs.revert_commit, sha, 'Revert Commit',
+                            f'Add a new commit that undoes "{subject}"?'),
+                    },
+                    {
+                        'text': 'Roll Back to Here',
+                        'target': lambda: self.confirm_run(
+                            vcs.reset_to, sha, 'Roll Back to Here',
+                            f'Remove the commits after "{subject}" from the branch? '
+                            'Their changes are kept as staged changes.'),
+                        'visibility_predicate': (
+                            self.rel is None and self.commit_list.row(item) > 0),
+                    },
+                ],
+            )
 
         def confirm_run(self, func, sha, title, text):
             reply = display_message_box(

@@ -1,0 +1,98 @@
+uuid: 9b48eae6-1a52-4413-b474-b1782ca13e1f
+name: enhance_text
+config:
+  _TYPE: workflow
+  name: enhance_text
+  avatar_path: ''
+  description: Generates or modifies text in the app, from the right-click menu of a Text field or the Text studio.
+  members:
+  - id: '1'
+    linked_id: null
+    loc_x: 40
+    loc_y: 80
+    width: 450.0
+    height: 350.0
+    config:
+      _TYPE: user
+      name: You
+  - id: '2'
+    linked_id: null
+    loc_x: 140
+    loc_y: 80
+    width: 450.0
+    height: 350.0
+    config:
+      chat.claude_model: ''
+      chat.permission_mode: default
+      chat.verbatim_prompts: false
+      chat.sys_msg_mode: REPLACE
+      chat.sys_msg: |-
+        You write and edit text in the user's app. Each user message is a request about the text below. Later messages ask for changes to your previous reply.
+
+        The text is in: {{ context }}
+
+        {% if not content|string %}The text is empty. Write the text the user asks for.
+        {% elif selected|string %}The user selected part of the text, marked with <selected> tags:
+
+        <text>
+        {{ before }}<selected>{{ selected }}</selected>{{ after }}
+        </text>
+
+        Reply with only the new text that replaces the selection.
+        {% else %}The caret is where <caret/> is:
+
+        <text>
+        {{ before }}<caret/>{{ after }}
+        </text>
+
+        Reply with only the new text to insert at the caret.
+        {% endif %}
+        Match the language, style, tone and format of the surrounding text so it reads as one. Don't repeat the surrounding text, don't add the tags, and don't add explanations, quotes or code fences around your reply.
+      builtin_tools.bash: false
+      builtin_tools.read: false
+      builtin_tools.write: false
+      builtin_tools.edit: false
+      builtin_tools.agent: false
+      builtin_tools.glob: false
+      builtin_tools.grep: false
+      builtin_tools.webfetch: false
+      builtin_tools.websearch: false
+      hooks.data: []
+      _format_block_keys:
+      - chat.sys_msg
+      _TYPE: claude_code
+      name: Claude_code
+  inputs: []
+  options:
+    autorun: true
+    show_hidden_bubbles: false
+    show_nested_bubbles: false
+    mini_view: true
+  params:
+  - default: None
+    description: What the text is, e.g. a text field or a file
+    name: context
+    req: false
+    type: String
+  - default: None
+    description: The whole text
+    name: content
+    req: false
+    type: String
+  - default: None
+    description: The text before the selection or caret
+    name: before
+    req: false
+    type: String
+  - default: None
+    description: The selected text, empty when nothing is selected
+    name: selected
+    req: false
+    type: String
+  - default: None
+    description: The text after the selection or caret
+    name: after
+    req: false
+    type: String
+kind: ''
+folder_path: Enhancement

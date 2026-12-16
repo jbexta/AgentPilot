@@ -3,7 +3,6 @@ name: gui_architecture
 config:
   _TYPE: workflow
   name: gui_architecture
-  avatar_path: null
   description: ''
   members:
   - id: '1'
@@ -43,24 +42,64 @@ config:
 
         ## Schema-Driven UI
 
-        Some widgets have a `schema` attribute, which contains a list of dictionaries.
-        Fields and widgets are defined by schema dictionaries:
+        Some widgets have a `schema` attribute, a list of dictionaries. What an entry means depends on the widget: in a ConfigFields it's a form field, in a tree or table it's a column.
 
+        ### Field schema (ConfigFields)
+
+        ```python
         schema = [
-          {
-              'text': 'Name',        # Label
-              'key': 'name',         # Config key
-              'type': str,           # Field type (or tuple for Combo)
-              'default': '',
-              'width': 150,
-              'is_config_field': True,  # Save to config vs DB column
-          }
+            {
+                'text': 'Name',         # Label
+                'key': 'name',          # Config key
+                'type': str,            # Field type
+                'default': '',
+                'width': 150,           # Read by the field itself
+            },
         ]
+        ```
 
-        The system automatically:
-        - Instantiates the correct Field class
-        - Binds it to the config key
-        - Handles value serialization
+        For each entry, ConfigFields (`gui/widgets/config_fields.py`) creates the field with `get_field_widget()`, binds it to the config key and handles value serialization. It reads these keys:
+
+        - `text`: the label
+        - `key`: the config key, defaults to the safe-cased `text`
+        - `type`: str/int/float/bool, a tuple or list (a Combo), or any field module name (`'model'`, `'combo'`, …). Defaults to `'text'`. Two special types add no field: `'stretch'` adds a stretch and `'header'` a header label showing `text`
+        - `default`, `tooltip`, `readonly`: see Common field kwargs
+        - `visible`: hides the field and its label when False
+        - `has_toggle`: adds a checkbox that shows or hides the field
+        - `label_position`: `'left'` (default), `'top'`, or `None` for no label
+        - `label_width`: a fixed label width
+        - `stretch_x`, `stretch_y`: let the field expand horizontally or vertically
+        - `row_key`: consecutive fields with the same `row_key` are put on one row
+        - `visibility_predicate`: a callable deciding whether the field is shown
+        - `format_blocks`: the value is a template that can use blocks
+        - `use_namespace`: the field owns config keys under this namespace (`<namespace>.<key>`)
+
+        The whole dict is also passed to the field as kwargs, so each field reads its own extras (`width`, `placeholder`, `items`, `minimum`/`maximum`/`step`, `num_lines`, …).
+
+        ### Column schema (trees and tables)
+
+        In ConfigDBTree, ConfigJsonTree and ConfigTable, each entry is a column, not a field. All three read:
+
+        - `text`: the column header
+        - `key`: the column's key, defaults to `text`
+        - `visible`: hides the column
+        - `width`: the column width
+        - `stretch`: the column fills the remaining width
+
+        The trees (ConfigTree subclasses, drawn by `gui/gui_utils/base_tree_widget.py`) also read:
+
+        - `type`: a column whose `type` isn't `'text'`/`str` gets a field widget in each cell, made by `get_field_widget()` from the column's dict, so `default`, `readonly` and the field's own kwargs apply to it
+        - `wrap_text`: wraps the cell text
+        - `multiline`: edits the cell in a multi-line editor
+        - `hide_header`: leaves the column header blank
+        - `image_key`: the key of the column holding the item's icon or avatar
+
+        And some are read by one widget only:
+
+        - `is_config_field` (ConfigDBTree): the value is stored in the item's JSON config rather than a database column
+        - `change_callback` (ConfigDBTree): called after a config field is edited
+        - `on_edit_reload` (ConfigJsonTree): reloads the tree after the cell is edited
+        - `format` (ConfigTable): a function applied to each cell value
       _format_block_keys:
       - data
       _TYPE: text

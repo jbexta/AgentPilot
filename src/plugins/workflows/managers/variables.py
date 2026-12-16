@@ -10,8 +10,6 @@ class VariableManager(BaseManager):
     """Global variables, usable as `{{ name }}` in any template. They live
     in their own settings row, because the settings root rewrites
     app_config from its pages' fields."""
-    def __init__(self, system):
-        super().__init__(system)
 
     @override
     def load(self):

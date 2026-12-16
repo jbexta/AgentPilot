@@ -7,9 +7,10 @@ from PySide6.QtWidgets import (
     QWidget, QLabel, QSizePolicy, QPushButton,
 )
 
+from gui import system
 from gui.gui_utils.layouts import CHBoxLayout, CVBoxLayout
 from utils.media import get_media_preview_class
-from plugins.workflows.utils.gens import get_gen_manager, resolve_gen_key
+from plugins.workflows.managers.gens import resolve_gen_key
 
 
 class MultiPreview(QWidget):
@@ -79,7 +80,7 @@ class MultiPreview(QWidget):
         results = [
             {'filepath': fp} for fp in self._filepaths.values()
         ]
-        pending = get_gen_manager().pending_for(self._key) if self._key else []
+        pending = system.manager.gens.pending_for(self._key) if self._key else []
         return {
             'preview.results': results,
             'preview.pending': pending,
@@ -100,7 +101,7 @@ class MultiPreview(QWidget):
         results = self.config.get('preview.results', [])
         if results:
             self.set_results(results, _save=False)
-        manager = get_gen_manager()
+        manager = system.manager.gens
         pending = self.config.get('preview.pending', [])
         if pending:
             manager.ensure_polling(self._key, self._studio, pending)
@@ -139,7 +140,7 @@ class MultiPreview(QWidget):
             elif 'request_id' in result and 'model_name' in result:
                 if self._key is None:
                     self._key, self._studio = resolve_gen_key(self)
-                get_gen_manager().ensure_polling(
+                system.manager.gens.ensure_polling(
                     self._key, self._studio, [{
                         'request_id': result['request_id'],
                         'model_name': result['model_name'],
@@ -151,7 +152,7 @@ class MultiPreview(QWidget):
             # Callers that pass request results directly (e.g. the workflow
             # results popup) never go through load(), so register as the
             # display here or the finished downloads have nowhere to land.
-            get_gen_manager().attach(self, self._key, self._studio)
+            system.manager.gens.attach(self, self._key, self._studio)
 
         if _save:
             self._save_config()

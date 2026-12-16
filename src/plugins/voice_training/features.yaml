@@ -1,0 +1,152 @@
+desc: Fine-tunes F5-TTS voices on audio from files and links. The audio is
+  cleaned, split by speaker and transcribed, then trained on, locally or on a
+  GPU server over SSH, and the trained voice becomes an AUDIO model.
+Voice models page:
+  desc: A tree of voice models with their status, and tabs to build and train
+    the selected one.
+  add voice:
+    desc: The Add button asks for a name and adds a voice with the status `new`.
+  tabs:
+    desc: A voice has Sources, Transcripts and Training tabs.
+  delete voice:
+    desc: Deleting a voice, after confirmation, removes it and its trained model
+      from the model lists. Its files in the work folder are kept. Answering
+      No keeps it.
+Sources:
+  add files:
+    desc: Add files picks audio or video files and lists each with its name and
+      location. A file that's already listed isn't added twice.
+  add files cancel:
+    desc: Cancelling the file picker adds nothing.
+  add URLs:
+    desc: Add URLs takes links, one per line, that yt-dlp can download,
+      including playlists. Add is disabled until there's text, and Cancel adds
+      nothing.
+  downloads:
+    desc: Links download on this machine, each showing a row with a progress
+      bar, and every file a link downloads is added to the list. A link
+      that's already downloading isn't added again.
+  download failure:
+    desc: A failed download is logged, shows a warning, and its row goes away.
+  remove:
+    desc: Remove takes the selected files off the list, and does nothing with
+      none selected.
+  options:
+    desc: Isolate vocals, Separate speakers, Whisper model, Language and Max clip
+      length (5 to 29 seconds) are saved with the voice.
+Processing:
+  process:
+    desc: Process sends the files and options to the processing machine,
+      installing its environment first, and starts the job detached from the
+      app so it survives a restart. The status becomes `processing`.
+  install environment:
+    desc: Before each step, the worker script and its environment are installed
+      on the machine that runs it, showing `Installing environment`.
+  no files:
+    desc: Processing without any files fails with a message.
+  missing files:
+    desc: Processing fails if listed files no longer exist, naming them.
+  needs Hugging Face key:
+    desc: With Separate speakers on, processing fails unless a Hugging Face API
+      key, or the HF_TOKEN variable, is set. The key is handed to the job in a
+      private file.
+  status:
+    desc: The Sources and Training tabs show the voice's current stage with a
+      progress bar, busy while the amount is unknown, and the end of its log,
+      refreshed while shown.
+  progress log:
+    desc: While a job runs, its latest progress line shows as the label and
+      bar, and the rest of its log below, each progress bar line only in its
+      latest state.
+  already busy:
+    desc: Starting a step while the voice is busy warns and does nothing.
+  results:
+    desc: When the job finishes, its clips are fetched and the speaker and
+      transcript lists filled. The status becomes `processed`.
+  job failure:
+    desc: A job that exits with an error marks the voice `failed` and shows a
+      warning.
+  stop:
+    desc: Stop kills the running job and marks the voice `stopped`. It does
+      nothing when no job is running.
+  restart:
+    desc: On startup, jobs still running are watched again, and steps that were
+      cut off are marked `interrupted`.
+Transcripts:
+  speakers:
+    desc: Lists each speaker with their source, number of clips and minutes,
+      longest first. Each source's main speaker is ticked. Unticking a speaker
+      hides their clips.
+  sample clip:
+    desc: A speaker's sample is their most confident clip of 3 to 10 seconds.
+  clips:
+    desc: Lists each clip's transcript, length and confidence. Clips at least
+      as long and confident as the filters are ticked.
+  apply filters:
+    desc: Apply filters ticks only the clips that meet Min clip length and Min
+      confidence.
+  remove rows:
+    desc: Speakers and clips can be removed from the lists, but not added.
+  play:
+    desc: Play plays the selected speaker's sample, or the selected clip.
+Training:
+  settings:
+    desc: Epochs, Learning rate, Batch size and Warmup updates are saved with
+      the voice.
+  train:
+    desc: Train fine-tunes F5-TTS from scratch on the training machine, on the
+      ticked clips with text of the ticked speakers. The most confident clip of
+      3 to 10 seconds becomes the reference voice.
+  too few clips:
+    desc: Training needs at least 10 clips.
+  progress:
+    desc: While training, the status shows the epoch and the overall progress.
+  resume:
+    desc: Resume carries on training from the last checkpoint.
+  stop:
+    desc: Stop kills the training job.
+  trained:
+    desc: When training finishes, the model is moved to the machine that speaks,
+      and registered as an AUDIO model under the `Trained voices` API,
+      replacing an earlier one.
+Settings page:
+  desc: Settings > Voice training sets where processing, training and speaking
+    run (Local or Remote), the local work folder, and the SSH host, port, user,
+    identity file and remote work folder.
+  local work dir:
+    desc: Every voice's files, the worker's environment and F5-TTS live in the
+      local work folder.
+  remote:
+    desc: Running on Remote uses SSH with the host, port, user and identity
+      file, and fails with a message when there's no host.
+    file transfer:
+      desc: A remote job's files are uploaded as one archive, skipping ones
+        already on the server, its log is copied back while it runs, and its
+        clips are downloaded when it finishes.
+Trained voice provider:
+  speak:
+    desc: Speaks text with a trained voice, at a speed and number of steps, on
+      the machine that speaks, returning a wav file. The same text and
+      settings reuse the earlier file.
+  empty text:
+    desc: Speaking without text fails.
+  unavailable voice:
+    desc: A deleted voice, or one that hasn't finished training, fails with a
+      message.
+Worker:
+  desc: A script run in its own environment on the processing or training
+    machine, printing its progress for the app.
+  build clips:
+    desc: Groups transcribed segments into single-speaker clips, merging close
+      segments of the same speaker, and dropping empty or too long segments,
+      ones with no speaker, and ones with too much crosstalk.
+  cached steps:
+    desc: Each step writes its result to a temporary file and moves it into
+      place, and is skipped when its result exists, so a rerun only does
+      what's left.
+  progress lines:
+    desc: Progress is printed as `PROGRESS label|done|total` lines, at most once
+      a second unless the label changes.
+  prepare dataset:
+    desc: Turns the app's `file|text` list into F5-TTS's dataset format, with
+      each clip's full path.

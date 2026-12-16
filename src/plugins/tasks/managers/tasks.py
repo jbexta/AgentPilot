@@ -1,30 +1,31 @@
 import asyncio
 import json
+import os
 import re
 from datetime import datetime, timezone
 from itertools import islice
 
-from dateutil.rrule import rrulestr
+from plugins.tasks.schedule import normalize, rule_for, task_zone
 
-from plugins.workflows.utils.runs import get_run_manager
+from plugins.projects.utils import worktrees
 from plugins.workflows.utils.workflows import get_entity_workflow_config
 from utils import sql
 from utils.helpers import BaseManager, llm_tool, set_module_type
 
-STATUSES = ('TODO', 'RUNNING', 'REVIEW', 'DONE', 'FAILED', 'RECURRING', 'SCHEDULED')
-AGENT_STATUSES = ('TODO', 'DONE', 'FAILED')
+STATUSES = ('IDLE', 'RUNNING', 'REVIEW', 'DONE', 'FAILED', 'RECURRING', 'SCHEDULED')
+AGENT_STATUSES = ('IDLE', 'DONE', 'FAILED')
 ACTIVE_STATUSES = ('RUNNING', 'REVIEW')
 
 
-def is_repeating(rrule_str):
+def is_repeating(rrule_str, zone_name=None):
     """Whether the rrule has more than one occurrence."""
     if not rrule_str:
         return False
     try:
-        rule = rrulestr(rrule_str)
+        rule = rule_for(rrule_str, zone_name)
+        return len(list(islice(rule, 2))) > 1
     except (ValueError, TypeError):
         return False
-    return len(list(islice(rule, 2))) > 1
 
 
 @set_module_type(module_type='Managers')
@@ -42,42 +43,68 @@ class TaskManager(BaseManager):
             load_columns=['uuid', 'config'],
             default_fields={
                 'kind': 'SCHEDULED',
-                'status': 'TODO',
+                'status': 'IDLE',
                 'config': {},
             },
             config_is_workflow=True,
+            name_in_config=False,  # the task name is its chat title, not the workflow name
         )
         self._active_runs = {}  # context_id: task_id
+        self._callers = {}  # task_id: context_id of the chat that ran it
+        self._queued = {}  # context_id: messages waiting for its run to end
+        self._pending_done = set()  # root tasks marked DONE, waiting on their chat and sub-tasks
+        self._watching_runs = False
         self.sync_recurring_statuses()
-        self.fail_interrupted()
-        get_run_manager().changed.connect(self.on_runs_changed)
+
+    def load(self):
+        """On the first load, once every manager exists, follow the runs."""
+        super().load()
+        if not self._watching_runs:
+            self._watching_runs = True
+            self.idle_interrupted()
+            self.system.runs.signals.changed.connect(self.on_runs_changed)
 
     def sync_recurring_statuses(self):
         """Give tasks with a repeating schedule the `RECURRING` status."""
-        rows = sql.get_results("SELECT id, status, COALESCE(json_extract(config, '$.rrule'), '') FROM tasks")
-        for task_id, status, rrule in rows:
-            repeating = is_repeating(rrule)
+        rows = sql.get_results("SELECT id, status, COALESCE(json_extract(config, '$.rrule'), ''), json_extract(config, '$.schedule_zone') FROM tasks")
+        for task_id, status, rrule, zone_name in rows:
+            repeating = is_repeating(rrule, zone_name)
             if repeating != (status == 'RECURRING'):
-                sql.execute("UPDATE tasks SET status = ? WHERE id = ?", ('RECURRING' if repeating else 'TODO', task_id))
+                sql.execute("UPDATE tasks SET status = ? WHERE id = ?", ('RECURRING' if repeating else 'IDLE', task_id))
 
-    def fail_interrupted(self):
-        """Fail tasks whose run was cut short by the app closing."""
+    def idle_interrupted(self):
+        """Idle tasks whose run was cut short by the app closing, leaving
+        those still running when the manager is rebuilt."""
         task_ids = sql.get_results(
             "SELECT id FROM tasks WHERE status IN ('RUNNING', 'REVIEW')",
             return_type='list',
         )
+        running = {self.task_id_for_context(context_id) for context_id in self.system.runs.runs}
         for task_id in task_ids:
-            self.set_item_status(task_id, 'FAILED', 'Interrupted by app shutdown')
+            if task_id not in running:
+                self.set_item_status(task_id, 'IDLE')
+
+    def take_over(self, old):
+        """Replace the instance rebuilt from, keeping its runtime state. The
+        old instance may predate some of it."""
+        for attr in ('_active_runs', '_callers', '_queued', '_pending_done'):
+            if hasattr(old, attr):
+                setattr(self, attr, getattr(old, attr))
+        self.system.runs.signals.changed.disconnect(old.on_runs_changed)
 
     def add(self, name, task='', **kwargs):
-        """Tasks added without a workflow get the default task entity's,
-        linked to it."""
+        """Tasks added without a workflow are linked to the default task
+        entity, so they run its current version."""
         if not kwargs.get('config'):
             entity_val = self.system.config.get('system.default_task_entity', '')
             kwargs['config'] = get_entity_workflow_config(entity_val)
         if task:
             kwargs['config'] = {**kwargs['config'], 'task': task}
         return super().add(name, **kwargs)
+
+    def scope_filter(self):
+        """Every kind of task, including project tasks."""
+        return '', ()
 
     def delete(self, key, where_field='id'):
         """Delete a task with all its sub-tasks and their chats, stopping
@@ -98,7 +125,10 @@ class TaskManager(BaseManager):
             )
             SELECT id FROM tree""", kinds, return_type='list')
         for context_id in context_ids:
-            get_run_manager().stop(context_id)
+            self.system.runs.stop(context_id)
+        worktrees.discard_chats(context_ids)
+        for task_id in task_ids:
+            self._callers.pop(task_id, None)
         for table, column, ids in (('contexts_messages', 'context_id', context_ids), ('contexts', 'id', context_ids), ('tasks', 'id', task_ids)):
             if ids:
                 sql.execute(f"DELETE FROM {table} WHERE {column} IN ({','.join('?' * len(ids))})", tuple(ids))
@@ -130,17 +160,24 @@ class TaskManager(BaseManager):
             self.append_note(task_id, f'{status}: {note}')
         self.signals.changed.emit()
 
-    def set_schedule(self, task_id, rrule_str, time_expression, duration=None):
+    def set_schedule(self, task_id, rrule_str, time_expression, duration=None, zone=None):
         """Save a task's schedule; a repeating one makes it `RECURRING`,
-        a one-off one `SCHEDULED` and no schedule `TODO`."""
+        a one-off one `SCHEDULED` and no schedule `IDLE`."""
         config = sql.get_scalar("SELECT config FROM tasks WHERE id = ?", (task_id,), load_json=True)
+        if rrule_str:
+            if zone is None:
+                zone = task_zone('UTC' if re.search(r'DTSTART:\d{8}T\d{6}Z', rrule_str) else None)
+            rrule_str = normalize(rrule_str, zone)
+            config['schedule_zone'] = getattr(zone, 'key', 'Local')
+        else:
+            config.pop('schedule_zone', None)
         config.update(rrule=rrule_str, time_expression=time_expression)
         if duration is not None:
             config['duration'] = duration
-        if is_repeating(rrule_str):
+        if is_repeating(rrule_str, config.get('schedule_zone')):
             status = 'RECURRING'
         else:
-            status = 'SCHEDULED' if rrule_str else 'TODO'
+            status = 'SCHEDULED' if rrule_str else 'IDLE'
         sql.execute("UPDATE tasks SET config = ?, status = ? WHERE id = ?", (json.dumps(config), status, task_id))
         self.load()
         self.reload_daemon()
@@ -163,13 +200,15 @@ class TaskManager(BaseManager):
         tuple[str, str]
             (rrule_str, clean_time_expression)
         """
+        zone = task_zone()
         te = (time_expression or '').strip()
         if te == '':
             rrule_str, clean_te = '', ''
         else:
             blocks = self.system.blocks
             raw = await blocks.compute_block_async(
-                'expression_to_time', {'expression': te}
+                'expression_to_time',
+                {'expression': te, 'now': datetime.now(zone).strftime('%Y-%m-%d %H:%M:%S %A')},
             )
             match = re.search(r'<answer>(.*?)</answer>', raw, re.DOTALL)
             rrule_str = (match.group(1) if match else raw).strip()
@@ -190,7 +229,8 @@ class TaskManager(BaseManager):
                     f"DTSTART:{now.strftime('%Y%m%dT%H%M%SZ')}\n{rrule_str}"
                 )
 
-        self.set_schedule(task_id, rrule_str, clean_te)
+        rrule_str = normalize(rrule_str, zone)
+        self.set_schedule(task_id, rrule_str, clean_te, zone=zone)
         return rrule_str, clean_te
 
     def get_item_dict(self, task_id):
@@ -259,16 +299,18 @@ class TaskManager(BaseManager):
             'time_expression': 'When it runs, e.g. "every weekday at 9am" '
                                'or "tomorrow at 3pm". Empty for no schedule',
             'parent_id': 'Id of the task to add it under, as a sub-task',
+            'config': 'JSON object of the task\'s workflow config, '
+                      'defaults to the default task entity\'s workflow',
         },
     )
-    async def add_item(self, name: str, description: str, time_expression: str = '', parent_id: int = None):
+    async def add_item(self, name: str, description: str, time_expression: str = '', parent_id: int = None, config: str = ''):
         if not description.strip():
             raise ValueError('description is required, write what the task is')
-        kwargs = {}
+        kwargs = {'config': self.parse_config_arg(config)}
         if parent_id is not None:
             self.get_item_dict(parent_id)
             folder_id, kind = sql.get_results("SELECT folder_id, kind FROM tasks WHERE id = ?", (parent_id,))[0]
-            kwargs = {'folder_id': folder_id, 'kind': kind}
+            kwargs.update(folder_id=folder_id, kind=kind)
         task_id = self.add(name, parent_id=parent_id, **kwargs)
         if task_id is None:
             raise ValueError(f'Could not add {name!r}')
@@ -301,19 +343,126 @@ class TaskManager(BaseManager):
 
     @llm_tool(
         name='set_status',
-        description='Set the status of a task: TODO, DONE or FAILED',
+        description='Set the status of a task: IDLE, DONE or FAILED',
         params={
-            'id': 'Id of the task',
-            'status': 'TODO, DONE or FAILED',
+            'status': 'IDLE, DONE or FAILED',
+            'id': 'Id of the task, defaults to the task this chat is working on',
             'note': 'Why, e.g. a summary of the work done or the reason it failed',
         },
     )
-    def set_status(self, id: int, status: str, note: str = ''):
+    def set_status(self, status: str, id: int = None, note: str = '', caller_context_id: int = None):
+        if id is None:
+            id = self.task_id_for_context(caller_context_id)
+            if id is None:
+                raise ValueError("This chat isn't working on a task, pass its id")
         if status not in AGENT_STATUSES:
             raise ValueError(f"status must be one of {', '.join(AGENT_STATUSES)}")
-        if self.get_item_dict(id)['status'] == 'RECURRING':
+        item = self.get_item_dict(id)
+        if item['status'] == 'RECURRING':
             raise ValueError('Recurring tasks have no status to set, report the outcome in your reply')
+        self._pending_done.discard(id)
+        if status == 'DONE' and item['parent_id'] is None:
+            self._pending_done.add(id)
+            if note:
+                self.append_note(id, f'DONE: {note}')
+            self.update_root_status(id)
+            self.signals.changed.emit()
+            return
         self.set_item_status(id, status, note)
+
+    def root_id(self, task_id):
+        """The top task above task_id, or task_id itself."""
+        return sql.get_scalar("""
+            WITH RECURSIVE up(id, parent_id) AS (
+                SELECT id, parent_id FROM tasks WHERE id = ?
+                UNION ALL
+                SELECT t.id, t.parent_id FROM tasks t JOIN up ON t.id = up.parent_id
+            )
+            SELECT id FROM up WHERE parent_id IS NULL""", (task_id,))
+
+    def update_root_status(self, task_id):
+        """A root task is RUNNING while its chat or any sub-task is, and
+        DONE once it's marked DONE and its chat and every sub-task are."""
+        status = self.get_status(task_id)
+        if status in (None, 'RECURRING'):
+            return
+        sub_statuses = sql.get_results("""
+            WITH RECURSIVE sub(id) AS (
+                SELECT id FROM tasks WHERE parent_id = ?
+                UNION ALL
+                SELECT t.id FROM tasks t JOIN sub ON t.parent_id = sub.id
+            )
+            SELECT status FROM tasks WHERE id IN (SELECT id FROM sub)""", (task_id,), return_type='list')
+        context_id = self.context_id(task_id)
+        chat_running = context_id is not None and self.system.runs.is_running(context_id)
+        if chat_running or any(s in ACTIVE_STATUSES for s in sub_statuses):
+            if status not in ACTIVE_STATUSES:
+                self.set_item_status(task_id, 'RUNNING')
+        elif task_id in self._pending_done and all(s == 'DONE' for s in sub_statuses):
+            self._pending_done.discard(task_id)
+            self.set_item_status(task_id, 'DONE')
+        elif status in ACTIVE_STATUSES:
+            self.set_item_status(task_id, 'IDLE')  # stopped without finishing
+
+    @llm_tool(
+        name='run',
+        description='Start a task in its own chat, without waiting for it to '
+                    'finish. You are messaged as each task you started '
+                    "finishes, so don't check on it with tasks_get: carry on "
+                    'with other work or end your turn',
+        params={'id': 'Id of the task'},
+    )
+    def run_item(self, id: int, caller_context_id: int = None):
+        self.get_item_dict(id)
+        context_id = self.context_id(id)
+        if context_id is not None and self.system.runs.is_running(context_id):
+            raise ValueError(f'Task #{id} is already running')
+        if caller_context_id is not None:
+            self._callers[id] = caller_context_id
+        asyncio.ensure_future(self.run_scheduled(id))
+        return f'Started task #{id} in its own chat'
+
+    def notify_caller_soon(self, context_id):
+        """`notify_caller` without waiting for it, for a Stop hook block."""
+        asyncio.ensure_future(self.notify_caller(context_id))
+
+    async def notify_caller(self, context_id):
+        """Message the chat that started this task with `tasks_run` when
+        it stops, finished or not, for a task agent's Stop hook."""
+        task_id = self.task_id_for_context(context_id)
+        caller = self._callers.get(task_id)
+        if caller is None:
+            return
+        item = self.get_item_dict(task_id)
+        status = 'DONE' if task_id in self._pending_done else item['status']
+        if status in ('DONE', 'FAILED', 'RECURRING'):
+            del self._callers[task_id]
+            message = f"Task #{task_id} {item['name']} has finished ({status}), see its notes with tasks_get."
+        else:
+            reply = sql.get_scalar(
+                "SELECT msg FROM contexts_messages WHERE context_id = ? AND role = 'assistant' ORDER BY id DESC LIMIT 1",
+                (context_id,),
+            )
+            message = (f"Task #{task_id} {item['name']} stopped without finishing, "
+                       f"run it again with tasks_run if needed. Its last reply:\n{reply or '(none)'}\n")
+        still_running = [f'#{t}' for t, c in self._callers.items() if c == caller and t != task_id]
+        if still_running:
+            message += f" Still running: {', '.join(still_running)}."
+        if await self.system.runs.queue_message(caller, message):
+            return
+        self._queued.setdefault(caller, []).append(message)
+        await self.send_queued(caller)
+
+    async def send_queued(self, context_id):
+        """Send a chat its queued messages and run it, unless it's running."""
+        if self.system.runs.is_running(context_id) or context_id not in self._queued:
+            return
+        from plugins.workflows.members.workflow import Workflow
+        message = '\n\n'.join(self._queued.pop(context_id))
+        kind = sql.get_scalar("SELECT kind FROM contexts WHERE id = ?", (context_id,))
+        workflow = Workflow(main=self.system._main_gui, context_id=context_id, kind=kind)
+        workflow.save_message('user', message, member_id=self.first_user_member_id(workflow))
+        await self.system.runs.start(workflow)
 
     def context_id(self, task_id):
         """The task's latest chat, or None."""
@@ -337,6 +486,30 @@ class TaskManager(BaseManager):
         )
         return context_id, False
 
+    async def ensure_worktree(self, task_id, context_id):
+        """Give the chat its own worktree when the task's `New Worktree` is
+        on and it has none, or its folder is gone."""
+        config = sql.get_scalar("SELECT config FROM tasks WHERE id = ?", (task_id,), load_json=True)
+        if not config.get('new_worktree'):
+            return
+        worktree = worktrees.get(context_id)
+        if worktree and os.path.isdir(worktree['path']):
+            return
+        cwd = self.system.projects.get_context_cwd(context_id)
+        if not cwd:
+            raise RuntimeError('New Worktree needs the task to be in a project')
+        await worktrees.create(
+            context_id, cwd, f'task-{task_id}-{context_id}',
+            base=config.get('worktree_base', worktrees.BASES[0]),
+        )
+
+    async def remove_clean_worktree(self, context_id):
+        """Remove the worktree a run left unchanged, as Claude Code does on
+        exit, unless the chat is running again or was deleted."""
+        worktree = worktrees.get(context_id)
+        if worktree and not await worktrees.has_work(worktree) and not self.system.runs.is_running(context_id):
+            await worktrees.remove_from_chat(context_id)
+
     @staticmethod
     def first_user_member_id(workflow):
         """The id of the workflow's first member if it's a user member, the
@@ -355,7 +528,7 @@ class TaskManager(BaseManager):
             "SELECT json_extract(config, '$.use_template') FROM tasks WHERE id = ?",
             (task_id,),
         )
-        if use_template == 0:
+        if not use_template:
             return item['description']
         lines = [
             'Continue working on this task.' if continuing else 'Work on this task.',
@@ -382,11 +555,16 @@ class TaskManager(BaseManager):
         from plugins.workflows.members.workflow import Workflow
         recurring = self.get_status(task_id) == 'RECURRING'
         context_id, continuing = self.prepare_context(task_id, new=recurring)
+        try:
+            await self.ensure_worktree(task_id, context_id)
+        except (RuntimeError, OSError) as e:
+            self.set_item_status(task_id, 'FAILED', f'Could not create its worktree: {e}')
+            return ''
         workflow = Workflow(main=self.system._main_gui, context_id=context_id, kind=f'TASK:{task_id}')
         user_member_id = self.first_user_member_id(workflow)
         if user_member_id is not None:
             workflow.save_message('user', await self.run_message(task_id, continuing), member_id=user_member_id)
-        await get_run_manager().start(workflow, notify=not recurring)
+        await self.system.runs.start(workflow, notify=not recurring)
         messages = workflow.message_history.messages
         return messages[-1].content if messages else ''
 
@@ -395,20 +573,10 @@ class TaskManager(BaseManager):
         prefix, _, task_id = kind.partition(':')
         return int(task_id) if prefix == 'TASK' and task_id.isdigit() else None
 
-    def speed(self, context_id):
-        """The `Speed` of the task the chat belongs to, 1.0 if it isn't a
-        task's chat."""
-        task_id = self.task_id_for_context(context_id)
-        speed = sql.get_scalar(
-            "SELECT json_extract(config, '$.speed') FROM tasks WHERE id = ?",
-            (task_id,),
-        ) if task_id is not None else None
-        return 1.0 if speed is None else max(speed, 0.1)
-
     def on_runs_changed(self):
         """Keep non-recurring task statuses in step with their runs, however
         the run was started (Run, the schedule or a reply in the chat)."""
-        runs = get_run_manager()
+        runs = self.system.runs
         running = {}
         for context_id in runs.runs:
             task_id = self._active_runs.get(context_id) or self.task_id_for_context(context_id)
@@ -419,6 +587,8 @@ class TaskManager(BaseManager):
             status = self.get_status(task_id)
             if status in (None, 'RECURRING'):
                 continue
+            if context_id not in self._active_runs and self.root_id(task_id) != task_id:
+                runs.runs[context_id].notify = False  # only root tasks notify
             if context_id not in self._active_runs and status not in ACTIVE_STATUSES:
                 self.set_item_status(task_id, 'RUNNING')
                 status = 'RUNNING'
@@ -428,13 +598,23 @@ class TaskManager(BaseManager):
             elif not awaiting and status == 'REVIEW':
                 self.set_item_status(task_id, 'RUNNING')
 
+        for context_id in self._active_runs.keys() - running.keys():
+            if worktrees.get(context_id):
+                asyncio.ensure_future(self.remove_clean_worktree(context_id))
+
         for context_id, task_id in self._active_runs.items():
             if context_id in running or self.get_status(task_id) in (None, 'RECURRING'):
                 continue
             error = runs.errors.get(context_id)
             if error:
+                self._pending_done.discard(task_id)
                 self.set_item_status(task_id, 'FAILED', error)
-            elif self.get_status(task_id) in ACTIVE_STATUSES:
-                self.set_item_status(task_id, 'TODO')  # the agent didn't finish it
+            elif self.get_status(task_id) in ACTIVE_STATUSES and self.root_id(task_id) != task_id:
+                self.set_item_status(task_id, 'IDLE')  # the agent didn't finish it
 
+        for root_id in {self.root_id(task_id) for task_id in [*running.values(), *self._active_runs.values()]}:
+            self.update_root_status(root_id)
         self._active_runs = running
+
+        for context_id in list(self._queued):
+            asyncio.ensure_future(self.send_queued(context_id))

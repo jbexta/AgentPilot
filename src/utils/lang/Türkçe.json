@@ -44,7 +44,7 @@
     "Effort": "Çaba",
     "Max budget": "Maks. bütçe",
     "Stop the turn once it costs this many USD.": "Tur bu kadar USD'ye mal olduğunda durdur.",
-    "Force subscription login": "Abonelikle girişi zorunlu kıl",
+    "Use subscription login": "Abonelikle girişi zorunlu kıl",
     "Ignore API keys and bill your own Claude subscription login instead.": "API anahtarlarını yok say ve bunun yerine kendi Claude aboneliğinizden faturalandır.",
     "Verbatim prompts": "Birebir istemler",
     "Send prompts as written: no @path file expansion or slash commands.": "İstemleri yazıldığı gibi gönder: @yol dosya genişletmesi veya eğik çizgi komutları yok.",

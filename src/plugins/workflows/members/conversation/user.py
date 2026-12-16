@@ -51,7 +51,7 @@ class User(Member):
     async def start_capture(self):
         if self._capturing:
             return
-        from plugins.workflows.live import AudioHandler, LocalVAD
+        from plugins.workflows.utils.live import AudioHandler, LocalVAD
         self._capturing = True
         self._audio = AudioHandler()
 
@@ -72,7 +72,7 @@ class User(Member):
         self._capturing = False
         pcm = self._audio.stop_capture() if self._audio else b''
         if pcm:
-            from plugins.workflows.live import AudioHandler
+            from plugins.workflows.utils.live import AudioHandler
             path = self._new_user_audio_path()
             AudioHandler.write_wav(path, pcm)
             self.workflow.save_message('audio', json.dumps({'filepath': path}), member_id=self.member_id)

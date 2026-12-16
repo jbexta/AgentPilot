@@ -6,10 +6,17 @@
 # Usage:
 #   ./run_tests.sh                  # run the full suite, tee output to run_tests.log
 #   ./run_tests.sh chat models      # run only the listed pages (others skipped)
+#   ./run_tests.sh fields main_test # run only the listed suites
+#   ./run_tests.sh master_test      # run only the generic tests of master_test.py
 #   ./run_tests.sh --tail           # tail the existing logfile
 #   ./run_tests.sh --kill           # kill any running instance started by this script
+#   AP_GDB=1 ./run_tests.sh         # also log native stacks if the app crashes
 #
-# Page names are matched case-insensitively against page module filenames.
+# A suite is a module type with a scaffold (e.g. pages, fields, widgets),
+# media_previews or main_test. Any other name is a page, matched
+# case-insensitively against page module filenames, else a generic test,
+# matched against the stems of files under tests/ and test names (without
+# the `test_` prefix).
 
 set -u
 set -o pipefail
@@ -39,24 +46,16 @@ case "${1:-}" in
         ;;
 esac
 
-if [[ -f .env ]]; then
-    set -a
-    # shellcheck disable=SC1091
-    source .env
-    set +a
-fi
-
 export PYTHONUNBUFFERED=1
 export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
 export AP_RUN_TESTS=1
 
-# Any positional args are page names to restrict the run to. They're forwarded
-# to the app as `--pages ...`; when set, only those pages are tested and all
-# other module types are skipped.
+# Any positional args are suite or page names to restrict the run to. They're
+# forwarded to the app as `--only ...`; when set, nothing else is tested.
 PAGE_ARGS=()
 if [[ $# -gt 0 ]]; then
-    PAGE_ARGS=(--pages "$@")
-    echo "Restricting tests to pages: $*"
+    PAGE_ARGS=(--only "$@")
+    echo "Restricting tests to: $*"
 fi
 
 : > "$LOG_FILE"
@@ -78,10 +77,26 @@ cleanup() {
     fi
     rm -f "$PID_FILE"
 }
-trap cleanup INT TERM TSTP HUP EXIT
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 148' TSTP
+trap 'exit 129' HUP
+
+# AP_GDB=1 runs the app under gdb, which logs the native stack of every
+# thread when it crashes, before Python's own crash dump.
+LAUNCH=(python)
+if [[ -n "${AP_GDB:-}" ]]; then
+    LAUNCH=(
+        gdb -q -batch -return-child-result
+        -ex "handle SIGPIPE nostop noprint pass" -ex run
+        -ex "python gdb.selected_inferior().pid and (gdb.execute('thread apply all bt'), gdb.execute('continue'))"
+        --args python
+    )
+fi
 
 # Process substitution (not a pipe) so $! is the python PID, not tee's.
-poetry run python src/__main__.py "${PAGE_ARGS[@]}" > >(tee "$LOG_FILE") 2>&1 &
+poetry run "${LAUNCH[@]}" src/__main__.py "${PAGE_ARGS[@]}" > >(tee "$LOG_FILE") 2>&1 &
 APP_PID=$!
 echo $APP_PID > "$PID_FILE"
 wait "$APP_PID"

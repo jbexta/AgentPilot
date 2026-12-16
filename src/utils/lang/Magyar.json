@@ -44,7 +44,7 @@
     "Effort": "Ráfordítás",
     "Max budget": "Max. költségkeret",
     "Stop the turn once it costs this many USD.": "A kör leállítása, amint ennyi USD-be kerül.",
-    "Force subscription login": "Előfizetéses bejelentkezés kényszerítése",
+    "Use subscription login": "Előfizetéses bejelentkezés kényszerítése",
     "Ignore API keys and bill your own Claude subscription login instead.": "API-kulcsok figyelmen kívül hagyása, helyette a saját Claude-előfizetés terhelése.",
     "Verbatim prompts": "Szó szerinti promptok",
     "Send prompts as written: no @path file expansion or slash commands.": "A promptok küldése úgy, ahogy írták: nincs @útvonal fájlkibontás és perjeles parancs.",

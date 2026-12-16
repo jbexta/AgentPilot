@@ -2,6 +2,8 @@ from gui.gui_utils.icon_button import IconButton
 
 
 class Button(IconButton):
+    option_schema = []
+
     def __init__(self, parent, **kwargs):
         clicked_method = kwargs.pop('clicked', None)
         if clicked_method:

@@ -43,13 +43,9 @@ class Query(Member):
                 )
                 result = str(rows)
 
-            self.workflow.save_message(
-                'sys', result, self.full_member_id(),
-            )
+            self.save_output('sys', result)
             yield self.default_role, result
         except Exception as e:
             error_msg = str(e)
-            self.workflow.save_message(
-                'error', error_msg, self.full_member_id(),
-            )
+            self.save_output('error', error_msg)
             yield 'error', error_msg

@@ -1,27 +1,30 @@
 
 import json
+import os
+import time
+import traceback
 from abc import abstractmethod
 from fnmatch import fnmatch
-import os
-import re
 from typing import Any, AsyncIterable, Dict, List, Optional
-import uuid
 
-import pyautogui
+import asyncio
 
 # from plugins.realtimeai.modules.client import RealtimeAIClientWrapper
 
 from gui import system as gui_system  # todo rename, naming conflict
 
-from utils.filesystem import get_application_path
 from utils import sql
-from utils.helpers import convert_model_json_to_obj, convert_to_safe_case, set_module_type
+from utils.filesystem import get_application_path
+from utils.helpers import convert_model_json_to_obj
+from utils.media import AUDIO_EXTS, VIDEO_EXTS
+
+UNLIMITED = 8.0  # a speed of this many agents running at once isn't slowed
 
 
 class Member:
     default_role = 'block'
     allow_async = True
-    allow_condition = True
+    allow_condition = False
     self_paced = False  # applies the task's `Speed` itself
 
     def __init__(self, **kwargs):
@@ -38,10 +41,21 @@ class Member:
         self.turn_output: Optional[str] = None
         # self.condition_passed: bool = True
 
-        self.receivable_function = None
+        self.receivable_function = getattr(self, 'receive', None)
+        self.run_started: Optional[float] = None
 
     def load(self):
         pass
+
+    def speed(self) -> float:
+        """The agent-seconds per second the member's chat may use: the
+        workflow's `Speed` when it's on, else the auto speed keeping the
+        member's agent within its plan limits."""
+        override = self.workflow.speed_override()
+        if override is not None:
+            return UNLIMITED if override >= 1 else max(override, 0.01)
+        pacer = gui_system.manager.daemons.running_daemons.get('usage_pacer')
+        return pacer.speeds.get(getattr(self, 'agent_name', None), UNLIMITED) if pacer else UNLIMITED
 
     # def available_blocks(self):
     #     from gui import system as gui_system
@@ -62,6 +76,18 @@ class Member:
     #
     #     return all_blocks
 
+    def loop_count(self):
+        """How many times the innermost loop the member is in has gone round
+        this turn, 0 when it's in none."""
+        root = self.workflow.message_history.workflow
+        top_id = self.full_member_id().split('.')[0]
+        loops = []
+        for inp in root.config.get('inputs', []):
+            key = (inp['source_member_id'], inp['target_member_id'])
+            if inp['config'].get('looper', False) and top_id in (members := root.loop_members(*key)):
+                loops.append((len(members), root.message_history.loop_counts.get(key, 0)))
+        return min(loops)[1] if loops else 0
+
     async def format_config_value(self, key, default='',
                                    additional_blocks=None):
         """Get a config value, applying Jinja2 rendering."""
@@ -70,12 +96,13 @@ class Member:
             value = await gui_system.manager.blocks.format_string(
                 value,
                 ref_workflow=self.workflow,
-                additional_blocks=additional_blocks,
+                additional_blocks={'loop_count': self.loop_count(), **(additional_blocks or {})},
             )
         return value
 
     async def _format_dict(self, d, additional_blocks=None):
         """Format all _format_block_keys in a dict, returning a clean copy."""
+        additional_blocks = {'loop_count': self.loop_count(), **(additional_blocks or {})}
         format_keys = d.get('_format_block_keys', [])
         result = {k: v for k, v in d.items()
                   if k != '_format_block_keys'}
@@ -123,95 +150,69 @@ class Member:
         return content
 
     def full_member_id(self):
-        # bubble up to the top level workflow collecting member ids, return as a string joined with "." and reversed
-        # where self._parent_workflow is None, that's the top level workflow
-        id_list = [self.member_id]
-        parent = self.workflow  #_parent_workflow
-        while parent:
-            if getattr(parent, '_parent_workflow', None) is None:
-                break
-            id_list.append(parent.member_id)
-            parent = parent.workflow
-        return '.'.join(map(str, reversed(id_list)))
+        parent = self.workflow
+        if getattr(parent, '_parent_workflow', None) is None:
+            return str(self.member_id)
+        ids = [str(self.member_id)]
+        while parent._parent_workflow is not None:
+            ids.append(str(parent.member_id))
+            parent = parent._parent_workflow
+        return '.'.join(reversed(ids))
+
+    def _streams_to_chat(self):
+        """Stream either the original members or the top-level outputs, never both."""
+        if self.workflow is None:
+            return False
+        root = self.workflow.message_history.workflow
+        if root.config.get('options', {}).get('show_nested_bubbles'):
+            return self.config.get('_TYPE') != 'workflow'
+        return self.workflow is root
+
+    def save_output(self, role, content, log=None):
+        """Save a message of the member, logging its context, type and the
+        seconds since it started running. A logged model's api_key is
+        removed."""
+        log = dict(log or {})
+        model = log.get('model')
+        if model:
+            params = model.get('model_params', {})
+            log['model'] = {**model, 'model_params': {k: v for k, v in params.items() if k != 'api_key'}}
+        self.workflow.ensure_context()
+        full_member_id = self.full_member_id()
+        base = {
+            'context_id': self.workflow.context_id,
+            'member_id': full_member_id,
+            'member_type': self.config.get('_TYPE', 'agent'),
+        }
+        if self.run_started is not None:
+            base['duration'] = round(time.monotonic() - self.run_started, 3)
+        return self.workflow.save_message(role, content, full_member_id, {**base, **log})
 
     async def run(self):
         """The entry response method for the member."""
-        # temp_has_looper_inputs = False
-        # if hasattr(self, 'inputs') and self.workflow:
-        #     inputs = self.workflow.config.get('inputs', [])
-        #     any_looper = any(inp.get('config', {}).get('looper', False) for inp in inputs)
-        #     if any_looper:
-        #         raise NotImplementedError('Loops are not implemented yet. Coming soon.')
-
         if self.receivable_function:
-            run_manager = None
-            if self.workflow is not None and self.workflow._parent_workflow is None:
-                from plugins.workflows.utils.runs import get_run_manager
-                run_manager = get_run_manager()
-            async for key, chunk in self.receivable_function():
-                if self.workflow:
-                    if self.workflow.stop_requested:
-                        # self.workflow.stop_requested = False
+            self.run_started = time.monotonic()
+            run_manager = gui_system.manager.runs if self._streams_to_chat() else None
+            if run_manager is not None:
+                member_id = self.full_member_id()
+            try:
+                async for key, chunk in self.receivable_function():
+                    if self.workflow and self.workflow.stop_requested:
                         break
                     yield key, chunk
-                    if run_manager:
-                        run_manager.on_chunk(self.workflow.context_id, key, self.full_member_id(), chunk)
-                else:
-                    yield key, chunk
-            if run_manager:
-                run_manager.clear_tail(self.workflow.context_id, self.full_member_id())
-
-                # if self.workflow.chat_widget:
-                #     self.workflow.chat_widget.new_sentence(key, self.full_member_id(), chunk)
-                # if self.workflow and self.workflow.stop_requested:
-                #     self.workflow.stop_requested = False
-                #     break
-                # yield key, chunk
-                # if self.workflow.chat_widget:
-                #     self.workflow.chat_widget.new_sentence(key, self.full_member_id(), chunk)
-        else:
-            yield 'SYS', 'SKIP'  # todo not needed anymore?
-
-    def get_filepath(self, ext):
-        """
-        Convert text to a filepath for saving audio.
-        If the filename already exists, try with more words or append a number.
-        """
-
-        # Remove special characters and keep only alphanumeric characters
-        model_params = self.config.get('model', {}).get('model_params', {})
-        prompt = model_params.get('prompt', str(uuid.uuid4()))
-        prompt = re.sub(r'[^a-zA-Z0-9 ]', '', prompt)
-        words = prompt.split()
-
-        # Start with 3 words
-        word_limit = 3
-
-        app_path = get_application_path()
-        base_dir = os.path.join(app_path, self.default_role)
-
-        # Ensure directory exists
-        os.makedirs(base_dir, exist_ok=True)
-
-        # Try increasing word count if file exists
-        while word_limit <= len(words):
-            file_name = '_'.join(words[:word_limit])
-            file_path = os.path.join(base_dir, f"{file_name}.{ext}")
-
-            if not os.path.exists(file_path):
-                return file_path
-
-            word_limit += 1
-
-        # If all words are used, append numbers
-        file_name = '_'.join(words) if words else self.default_role
-        counter = 2
-
-        while True:
-            file_path = os.path.join(base_dir, f"{file_name}_{counter}.{ext}")
-            if not os.path.exists(file_path):
-                return file_path
-            counter += 1
+                    if run_manager is not None:
+                        run_manager.on_chunk(self.workflow.context_id, key, member_id, chunk)
+            except Exception as e:
+                if self.workflow and self.workflow.stop_requested:
+                    return
+                if self.workflow and not getattr(e, 'saved_to_chat', False):
+                    self.save_output('error', str(e) or type(e).__name__,
+                                      {'traceback': traceback.format_exc()})
+                    e.saved_to_chat = True
+                raise
+            finally:
+                if run_manager is not None:
+                    run_manager.clear_tail(self.workflow.context_id, member_id)
 
 
 class LlmMember(Member):
@@ -220,8 +221,7 @@ class LlmMember(Member):
         self.model_config_key: str = kwargs.get('model_config_key', '')
         self.tools_config_key: str = 'tools.data'
 
-        self.tools_table = {}
-        self.method_tools = []
+        self.tools = []
         self.ui_refs = []
         # self.load()
         self.receivable_function = self.receive
@@ -430,21 +430,7 @@ class LlmMember(Member):
         self.load_tools()
 
     def load_tools(self):
-        agent_tools_ids = self.config.get(self.tools_config_key, [])
-        # agent_tools_ids = [tool['id'] for tool in tools_in_config]
-        if len(agent_tools_ids) == 0:
-            return
-
-        agent_tools_ids, self.method_tools = gui_system.manager.tools.resolve_selection(agent_tools_ids)
-        self.tools_table = sql.get_results(f"""
-            SELECT
-                uuid,
-                name,
-                config
-            FROM tools
-            WHERE 
-                uuid IN ({','.join(['?'] * len(agent_tools_ids))})
-        """, agent_tools_ids)
+        self.tools = gui_system.manager.tools.build_tools(self.config.get(self.tools_config_key, []), self)
 
     @abstractmethod
     async def system_message(self, msgs_in_system=None, response_instruction='', msgs_in_system_len=0):
@@ -487,7 +473,11 @@ class LlmMember(Member):
                 stream = self.stream(model=model_obj, messages=messages)
 
             role_responses = {}
+            usage = None
             async for key, chunk in stream:
+                if key == 'usage':
+                    usage = chunk
+                    continue
                 if key not in role_responses:
                     role_responses[key] = ''
                 if key == 'tools':
@@ -498,20 +488,17 @@ class LlmMember(Member):
                     role_responses[key] += chunk
                     yield key, chunk
 
-            if 'api_key' in model_obj['model_params']:
-                model_obj['model_params'].pop('api_key')
             logging_obj = {
-                'id': 0,
-                'context_id': self.workflow.context_id,
-                'member_id': self.full_member_id(),
                 'model': model_obj,
                 'messages': messages,
                 'role_responses': role_responses,
+                'usage': usage,  # popped once logged, to count it once
             }
 
             for key, response in role_responses.items():
                 if key != 'tools' and response != '':
-                    self.workflow.save_message(key, response, self.full_member_id(), logging_obj)
+                    self.save_output(key, response, logging_obj)
+                    logging_obj.pop('usage', None)
 
             tool_calls = role_responses.get('tools', [])
             if not tool_calls:
@@ -527,17 +514,8 @@ class LlmMember(Member):
         for tool in tool_calls:
             tool_args_json = tool['function']['arguments']
             # tool_name = tool_name.replace('_', ' ').capitalize()
-            method_tool = next((t for t in self.method_tools
-                                if t['name'] == tool['function']['name']), None)
-            if method_tool:
-                tool_ref = {'method': method_tool['id']}
-            else:
-                first_matching_name = next((k for k, v in gui_system.manager.tools.items()
-                                          if convert_to_safe_case(k) == tool['function']['name']),
-                                         None)  # todo add duplicate check, or
-                first_matching_id = sql.get_scalar("SELECT uuid FROM tools WHERE name = ?",
-                                                   (first_matching_name,))
-                tool_ref = {'tool_uuid': first_matching_id}
+            tool_def = next((t for t in self.tools if t['name'] == tool['function']['name']), None)
+            tool_ref = tool_def['ref'] if tool_def else {}
             msg_content = json.dumps({  #!toolcall!#
                 **tool_ref,
                 'tool_call_id': tool['id'], # str(uuid.uuid4()),  #
@@ -545,45 +523,36 @@ class LlmMember(Member):
                 'args': tool_args_json,
                 'text': tool['function']['name'].replace('_', ' ').capitalize(),
             })
-            self.workflow.save_message('tool', msg_content, self.full_member_id(), logging_obj)
+            self.save_output('tool', msg_content, logging_obj)
+            logging_obj.pop('usage', None)
             self.refresh_display()
 
             if self.workflow.stop_requested:
                 result = {'output': 'Cancelled by the user', 'status': 'error'}
             else:
-                result = await self.run_tool_call(tool, method_tool, tool_ref.get('tool_uuid'))
-            result['tool_call_id'] = tool['id']
-            self.workflow.save_message('result', json.dumps(result), self.full_member_id())
+                result = await self.run_tool_call(tool, tool_def)
+            result.update(tool_ref, tool_call_id=tool['id'])
+            self.save_output('result', json.dumps(result))
             self.refresh_display()
 
-    async def run_tool_call(self, tool, method_tool, tool_uuid):
+    async def run_tool_call(self, tool, tool_def):
         """Run a tool call, first awaiting the user's approval if the tool
         requires confirmation. Returns the result dict."""
-        tools_manager = gui_system.manager.tools
-        if not method_tool and not tool_uuid:
+        if not tool_def:
             return {'output': f"Unknown tool {tool['function']['name']!r}", 'status': 'error'}
         try:
             args = json.loads(tool['function']['arguments'] or '{}')
         except json.JSONDecodeError as e:
             return {'output': f'Invalid tool arguments: {e}', 'status': 'error'}
 
-        if method_tool:
-            needs_confirm = method_tool.get('confirm')
-        else:
-            needs_confirm = tools_manager.get(tools_manager.tool_id_names.get(tool_uuid), {}).get('options', {}).get('confirm')
-        if needs_confirm:
-            from plugins.workflows.utils.runs import get_run_manager
-            approval = get_run_manager().request_confirm(
-                self.workflow.context_id, tool['id'], label=tool['function']['name'],
-            )
-            if approval is None:
-                return {'output': 'This tool requires user approval, which is unavailable in this run', 'status': 'error'}
-            if not await approval:
-                return {'output': 'The user rejected this tool call', 'status': 'error'}
+        if tool_def['confirm']:
+            approved, reason = await gui_system.manager.runs.confirm(
+                self.workflow.context_id, tool['id'], label=tool_def['name'])
+            if not approved:
+                return {'output': reason, 'status': 'error'}
 
-        if method_tool:
-            return json.loads(await tools_manager.call_method_tool(method_tool, args, self.ui_refs))
-        return json.loads(await tools_manager.compute_tool_async(tool_uuid, args))
+        output, is_error = await tool_def['handler'](args)
+        return {'output': output, 'status': 'error' if is_error else 'success'}
 
     def refresh_display(self):
         chat_widget = self.workflow.chat_widget
@@ -604,10 +573,12 @@ class LlmMember(Member):
             tools=tools
         )
         collected_tools = []
+        last_resp = stream
 
         is_aiter = isinstance(stream, AsyncIterable)
         if is_aiter:
             async for resp in stream:
+                last_resp = resp  # LiteLLM sets its hidden usage, also after yielding it
                 delta = resp.choices[0].get('delta', {})
                 if not delta:
                     continue
@@ -635,6 +606,18 @@ class LlmMember(Member):
         else:  # this is used when falling back to non-streaming response, patch for openai
             message = stream.choices[0].message.content
             yield 'text', message
+
+        usage = getattr(last_resp, 'usage', None) or getattr(last_resp, '_hidden_params', {}).get('usage')
+        if usage:
+            from litellm import cost_per_token
+            tokens = {k: getattr(usage, k, 0) or 0 for k in ('prompt_tokens', 'completion_tokens', 'total_tokens')}
+            try:
+                tokens['cost_usd'] = sum(cost_per_token(
+                    model=model['_model_name'], prompt_tokens=tokens['prompt_tokens'],
+                    completion_tokens=tokens['completion_tokens']))
+            except Exception:  # no prices for the model
+                pass
+            yield 'usage', tokens
 
         if len(collected_tools) > 0:
             if self.config.get('computer_use.enabled', False):
@@ -808,27 +791,14 @@ class LlmMember(Member):
         # return resp
 
     def get_function_call_tools(self):
-        formatted_tools = []
-        for tool_id, tool_name, tool_config in self.tools_table:
-            tool_config = json.loads(tool_config)
-
-            tool_type = tool_config.get('type', '')
-            if tool_type == '':
-                tool_type = 'function'
-
-            if tool_type == 'function':
-                parameters_data = tool_config.get('params', [])
-                transformed_parameters = self.transform_parameters(parameters_data)
-                formatted_tools.append(
-                    {
-                        'type': 'function',
-                        'function': {
-                            'name': convert_to_safe_case(tool_name),
-                            'description': tool_config.get('description', ''),
-                            'parameters': transformed_parameters
-                        }
-                    }
-                )
+        formatted_tools = [{
+            'type': 'function',
+            'function': {
+                'name': t['name'],
+                'description': t['description'],
+                'parameters': t['schema'],
+            }
+        } for t in self.tools]
             # elif tool_type.startswith('computer_'):
             #     screen_width, screen_height = pyautogui.size()
             #     formatted_tools.append(
@@ -855,16 +825,6 @@ class LlmMember(Member):
             #         }
             #     }
             # )
-
-        for method_tool in self.method_tools:
-            formatted_tools.append({
-                'type': 'function',
-                'function': {
-                    'name': method_tool['name'],
-                    'description': method_tool['description'],
-                    'parameters': gui_system.manager.tools.method_tool_schema(method_tool),
-                }
-            })
 
         if self.config.get('computer_use.enabled', False):
             screen_width = self._computer_use_browser.target_w
@@ -955,91 +915,11 @@ class LlmMember(Member):
 
         return formatted_tools
 
-    def transform_parameters(self, parameters_data):
-        """Transform the parameter data from the config to LLM format."""
-        transformed = {
-            'type': 'object',
-            'properties': {},
-            'required': []
-        }
-
-        # Iterate through each parameter and convert it
-        for parameter in parameters_data:
-            param_name = convert_to_safe_case(parameter['name'])
-            param_desc = parameter['description']
-            param_type = parameter['type'].lower()
-            param_required = parameter['req']
-            # param_default = parameter['default']
-
-            type_map = {
-                'string': 'string',
-                'int': 'integer',
-                'float': 'number',
-                'bool': 'boolean',
-            }
-            transformed['properties'][param_name] = {
-                'type': type_map.get(param_type, 'string'),
-                'description': param_desc,
-            }
-            if param_required:
-                transformed['required'].append(param_name)
-
-        return transformed
-
 
 class Block(Member):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self.receivable_function = self.receive
-
-
-class Model(Member):
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
-        self.receivable_function = self.receive
-    
-    def text_to_filepath(self, text):
-        """
-        Convert text to a filepath for saving audio.
-        If the filename already exists, try with more words or append a number.
-        """
-
-        # Remove special characters and keep only alphanumeric characters
-        text = re.sub(r'[^a-zA-Z0-9 ]', '', text)
-        words = text.split()
-
-        # Start with 3 words
-        word_limit = 3
-        app_path = get_application_path()
-        base_dir = os.path.join(app_path, self.default_role)
-
-        # Ensure directory exists
-        os.makedirs(base_dir, exist_ok=True)
-
-        if self.default_role == 'audio':
-            ext = 'wav'
-        elif self.default_role == 'video':
-            ext = 'mp4'
-
-        # Try increasing word count if file exists
-        while word_limit <= len(words):
-            file_name = '_'.join(words[:word_limit])
-            file_path = os.path.join(base_dir, f"{file_name}.{ext}")
-
-            if not os.path.exists(file_path):
-                return file_path
-
-            word_limit += 1
-
-        # If all words are used, append numbers
-        file_name = '_'.join(words) if words else self.default_role
-        counter = 2
-
-        while True:
-            file_path = os.path.join(base_dir, f"{file_name}_{counter}.wav")
-            if not os.path.exists(file_path):
-                return file_path
-            counter += 1
 
 
 class CharProcessor:  # todo clean / rethink
@@ -1133,6 +1013,52 @@ class CharProcessor:  # todo clean / rethink
             return
 
 
+async def download_url_to_file(url, base_dir=None, filename_without_ext=None):
+    """Download *url* to a new local file and return its path, or None on failure."""
+    import aiofiles
+    import aiohttp
+
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get(url) as response:
+                response.raise_for_status()
+                content = await response.read()
+    except Exception as e:
+        print(f"Download error: {type(e).__name__}")
+        return None
+
+    remote_filename = os.path.basename(url.split('?')[0])
+    remote_filename_without_ext, remote_fileext = os.path.splitext(remote_filename)
+
+    if not filename_without_ext:
+        filename_without_ext = remote_filename_without_ext or 'download'
+    else:
+        # Guard against callers accidentally passing a filename with extension.
+        filename_without_ext = os.path.splitext(filename_without_ext)[0]
+    if not base_dir:
+        ext = remote_fileext.lower()
+        if ext in VIDEO_EXTS:
+            subdir = 'videos'
+        elif ext in AUDIO_EXTS:
+            subdir = 'music'
+        else:
+            subdir = 'images'
+        base_dir = os.path.join(get_application_path(), subdir)
+    os.makedirs(base_dir, exist_ok=True)
+
+    local_path = os.path.join(
+        base_dir, f"{filename_without_ext}{remote_fileext}")
+    suffix = 1
+    while os.path.exists(local_path):
+        local_path = os.path.join(
+            base_dir, f"{filename_without_ext}_{suffix}{remote_fileext}")
+        suffix += 1
+
+    async with aiofiles.open(local_path, 'wb') as f:
+        await f.write(content)
+    return local_path
+
+
 class MediaMember(Member):
     """Base class for media members (Image, Video, Audio).
 
@@ -1155,8 +1081,7 @@ class MediaMember(Member):
 
     async def receive(self):
         """The entry response method for the member."""
-        msg_content = await self._process_media()
-        yield 'SYS', 'SKIP'
+        yield self.default_role, await self._process_media()
 
     async def _process_media(self):
         """Shared media processing logic. Returns msg_content."""
@@ -1211,39 +1136,37 @@ class MediaMember(Member):
 
                     if config.get('wait_until_finished', False) \
                             and msg_json and 'request_id' in msg_json:
-                        import asyncio
-                        from plugins.workflows.utils.download import download_url_to_file
-                        request_id = msg_json['request_id']
-                        model_name = msg_json['model_name']
-                        provider_name = msg_json['provider']
-                        provider = gui_system.manager.providers.get(provider_name)
-                        while True:
-                            status = await provider.get_request_status(model_name, request_id)
-                            if status.get('status') == 'completed':
-                                break
-                            elif status.get('status') == 'failed':
-                                raise RuntimeError(f"Media generation failed for {model_name}")
-                            await asyncio.sleep(2)
-                        media_urls = await provider.get_request_result(model_name, request_id)
+                        provider = gui_system.manager.providers.get(msg_json['provider'])
+                        media_urls = await provider.wait_for_result(
+                            msg_json['model_name'], msg_json['request_id'])
                         if media_urls:
                             filepath = await download_url_to_file(media_urls[0])
                             msg_json = {'filepath': filepath}
 
             elif mode == 'URL':
-                raise NotImplementedError("URL mode not implemented")
+                from urllib.parse import urlsplit
+                url = (config.get('url') or '').strip()
+                parsed = urlsplit(url)
+                if parsed.scheme not in ('https', 'http') or not parsed.hostname:
+                    raise ValueError("A valid HTTP or HTTPS media URL is required")
+                if self.default_role == 'image':
+                    filepath = await download_url_to_file(url)
+                else:
+                    from plugins.workflows.utils.media_download import download_stream
+                    audio = self.default_role == 'audio'
+                    filepath = await asyncio.to_thread(
+                        download_stream, url, os.path.join(get_application_path(), 'music' if audio else 'videos'),
+                        'bestaudio/best' if audio else 'bestvideo+bestaudio/best', None if audio else 'mp4')
+                if not filepath or not os.path.isfile(filepath) or not os.path.getsize(filepath):
+                    raise ValueError("The media download produced no file")
+                if self.default_role == 'image':
+                    from PySide6.QtGui import QImageReader
+                    if not QImageReader(os.fspath(filepath)).canRead():
+                        raise ValueError('The download is not a readable image')
+                msg_json = {'filepath': os.fspath(filepath)}
             else:
                 raise ValueError("Invalid mode")
 
-        logging_obj = {
-            'id': 0,
-            'context_id': self.workflow.context_id,
-            'member_id': self.full_member_id(),
-        }
-        if model_obj:
-            if 'api_key' in model_obj['model_params']:
-                model_obj['model_params'].pop('api_key')
-            logging_obj['model'] = model_obj
-
         msg_content = json.dumps(msg_json)
-        self.workflow.save_message(self.default_role, msg_content, self.full_member_id(), logging_obj)
+        self.save_output(self.default_role, msg_content, {'model': model_obj} if model_obj else None)
         return msg_content

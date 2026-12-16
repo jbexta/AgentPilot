@@ -1,5 +1,6 @@
 ##
 import json
+import os
 import sqlite3
 import threading
 from decimal import Decimal
@@ -7,7 +8,31 @@ from decimal import Decimal
 # Register adapter to allow Decimal values in query parameters
 sqlite3.register_adapter(Decimal, str)
 
-sql_thread_lock = threading.Lock()
+sql_thread_lock = threading.RLock()
+_connections = {}  # db path: (inode, connection)
+
+
+def get_connection(db_path):
+    """A shared connection per db file, reopened if the file was replaced."""
+    db_path = os.path.realpath(db_path)
+    inode = os.stat(db_path).st_ino if os.path.exists(db_path) else None
+    cached = _connections.get(db_path)
+    if cached and cached[0] == inode:
+        return cached[1]
+    if cached:
+        cached[1].close()
+    conn = sqlite3.connect(db_path, check_same_thread=False)
+    conn.execute('PRAGMA cache_size = -100000')  # KiB
+    _connections[db_path] = (os.stat(db_path).st_ino, conn)
+    return conn
+
+
+def close_connection(db_path):
+    """Release the cached handle before replacing or removing a database."""
+    with sql_thread_lock:
+        cached = _connections.pop(os.path.realpath(db_path), None)
+        if cached:
+            cached[1].close()
 
 
 class SqliteConnector:
@@ -23,14 +48,9 @@ class SqliteConnector:
 
     def execute(self, query, params=None):
         with sql_thread_lock:
-            with sqlite3.connect(self.db_path) as conn:
+            with get_connection(self.db_path) as conn:
                 cursor = conn.cursor()
-
-                if params:
-                    cursor.execute(query, params)
-                else:
-                    cursor.execute(query)
-
+                cursor.execute(query, params or ())
                 cursor.close()
                 return cursor.lastrowid
 
@@ -41,18 +61,15 @@ class SqliteConnector:
         connections/fsyncs (which freezes the app during bulk operations).
         """
         with sql_thread_lock:
-            with sqlite3.connect(self.db_path) as conn:
+            with get_connection(self.db_path) as conn:
                 cursor = conn.cursor()
                 for statement in statements:
                     query, params = statement if isinstance(statement, tuple) else (statement, None)
-                    if params:
-                        cursor.execute(query, params)
-                    else:
-                        cursor.execute(query)
+                    cursor.execute(query, params or ())
                 cursor.close()
 
     def get_results(self, query, params=None, return_type='rows', incl_column_names=False):
-        with sqlite3.connect(self.db_path) as conn:
+        with sql_thread_lock, get_connection(self.db_path) as conn:
             cursor = conn.cursor()
 
             if isinstance(params, (list, tuple)):
@@ -97,14 +114,9 @@ class SqliteConnector:
             return ret_val
 
     def get_scalar(self, query, params=None, return_type='single', load_json=False):
-        with sqlite3.connect(self.db_path) as conn:
+        with sql_thread_lock, get_connection(self.db_path) as conn:
             cursor = conn.cursor()
-
-            if params:
-                cursor.execute(query, params)
-            else:
-                cursor.execute(query)
-
+            cursor.execute(query, params or ())
             row = cursor.fetchone()
             cursor.close()
 
@@ -120,6 +132,7 @@ class SqliteConnector:
 
     def define_table(self, table_name, relations=None):
         from utils.helpers import convert_to_safe_case
+        from utils.sql import UUID_DEFAULT
         if not table_name:
             return
         exists = self.get_scalar(f"SELECT name FROM sqlite_master WHERE type='table' AND name='{table_name}'")
@@ -128,13 +141,7 @@ class SqliteConnector:
         create_schema = f"""
             CREATE TABLE IF NOT EXISTS "{convert_to_safe_case(table_name)}" (
                 "id"	INTEGER,
-                "uuid"	TEXT DEFAULT (
-                    lower(hex(randomblob(4))) || '-' ||
-                    lower(hex(randomblob(2))) || '-' ||
-                    '4' || substr(lower(hex(randomblob(2))), 2) || '-' ||
-                    substr('89ab', abs(random()) % 4 + 1, 1) || substr(lower(hex(randomblob(2))), 2) || '-' ||
-                    lower(hex(randomblob(6)))
-                ) UNIQUE,
+                "uuid"	TEXT DEFAULT {UUID_DEFAULT} UNIQUE,
                 {' '.join([f'"{rel}" INTEGER,' for rel in relations]) if relations else ''}
                 "name"	TEXT NOT NULL DEFAULT '',
                 "kind"	TEXT NOT NULL DEFAULT '',

@@ -1,26 +1,29 @@
-from functools import partial
+import asyncio
+import html
 import json
 import os
 import sys
 from typing import Optional, List, Dict, Tuple, Any
 from urllib.parse import quote
 
+import qasync
+
 from PySide6.QtWidgets import *
 from PySide6.QtCore import QSize, QTimer, QRect, QEvent, QPropertyAnimation, QEasingCurve, QDateTime, QUrl
-from PySide6.QtGui import QDesktopServices, QPixmap, QIcon, Qt, QGuiApplication
+from PySide6.QtGui import QDesktopServices, QPixmap, QIcon, Qt, QGuiApplication, QFont, QFontMetrics
 
 from plugins.workflows.bubbles import MessageBubble, get_bubble_attr
+from plugins.workflows.bubbles.agent_tool import build_diff_rows, DIFF_ADD_COLOR, DIFF_DEL_COLOR
 from gui.gui_utils.helpers import colorize_pixmap, find_main, clear_layout, find_workflow_widget, safe_single_shot
 from gui.gui_utils.custom_menu import CustomMenu
 from gui.gui_utils.icon_button import IconButton
 from gui.gui_utils.toggle_icon_button import ToggleIconButton
 from gui.gui_utils.layouts import CHBoxLayout, CVBoxLayout
-from gui.gui_utils.text_enhancer_button import TextEnhancerButton
 
 from gui import system
 
 from utils.helpers import display_message_box, display_message, block_signals, \
-    path_to_pixmap, apply_alpha_to_hex, set_module_type
+    path_to_pixmap, apply_alpha_to_hex, set_module_type, try_parse_json
 from plugins.workflows.utils.workflows import get_member_name_from_config, get_avatar_paths_from_config
 from utils import sql
 from utils.filesystem import get_application_path
@@ -28,6 +31,9 @@ from utils.filesystem import get_application_path
 
 @set_module_type(module_type='Widgets')
 class MessageCollection(QWidget):
+    page_size = 30  # visible bubbles loaded per page
+    important_roles = {'user', 'assistant', 'question', 'image', 'audio', 'video', 'code', 'a2ui'}
+
     def __init__(self, parent):
         super().__init__(parent=parent)
         self.parent = parent
@@ -37,7 +43,12 @@ class MessageCollection(QWidget):
 
         # self.workflow = workflow  # try to avoid passing workflow
         self.chat_bubbles: List[MessageContainer] = []
+        self.groups: List[MessageGroup] = []
+        self.subagent_groups: Dict[str, SubagentGroup] = {}  # by parent_tool_use_id
         self.last_member_bubbles: Dict[Tuple[str, str], MessageContainer] = {}
+        self.loaded_from = 0  # index of the earliest loaded message
+        self.last_shown_msg_id: Optional[int] = None
+        self.scroll_anchor: Optional[int] = None  # from bottom, after a prepend
 
         self.temp_text_size = None
 
@@ -49,6 +60,10 @@ class MessageCollection(QWidget):
         self.chat_scroll_layout.setSpacing(bubble_spacing)
         # Add stretch to push messages to the top
         self.chat_scroll_layout.addStretch(1)
+        self.top_spacer = QSpacerItem(0, 0)  # stands in for unloaded bubbles
+        self.chat_scroll_layout.addSpacerItem(self.top_spacer)
+        self.queued_bubbles = self.QueuedBubbles(self)
+        self.chat_scroll_layout.addWidget(self.queued_bubbles)
 
         self.scroll_area = QScrollArea(self)
         # Scroll area should expand to fill all available space
@@ -58,6 +73,9 @@ class MessageCollection(QWidget):
         self.scroll_area.verticalScrollBar().rangeChanged.connect(self.maybe_scroll_to_end)
         self.scroll_area.verticalScrollBar().actionTriggered.connect(self.release_scroll_pos)
         self.coupled_scroll = True
+        self.load_older_timer = QTimer(self, singleShot=True, timeout=self.load_older_bubbles)
+        self.scroll_area.verticalScrollBar().valueChanged.connect(lambda: self.load_older_timer.start())
+        self.scroll_area.verticalScrollBar().rangeChanged.connect(lambda: self.load_older_timer.start())
 
         # Add scroll area with stretch factor of 1 to make it expand
         self.layout.addWidget(self.scroll_area, 1)
@@ -65,9 +83,14 @@ class MessageCollection(QWidget):
         self.scroll_area.viewport().installEventFilter(self)
         self.scroll_animation = QPropertyAnimation(self.scroll_area.verticalScrollBar(), b"value")
         self.last_scroll_max = 0
+        self.sticky_header = StickyGroupHeader(self)
+        self.scroll_area.verticalScrollBar().valueChanged.connect(self.sticky_header.refresh)
+        self.scroll_area.verticalScrollBar().rangeChanged.connect(self.sticky_header.refresh)
 
         self.waiting_for_bar = self.WaitingForBar(self)
         self.layout.addWidget(self.waiting_for_bar)
+
+        system.manager.runs.signals.changed.connect(self.group_bubbles)  # approvals
 
         self.scroll_to_end()
 
@@ -77,11 +100,14 @@ class MessageCollection(QWidget):
         was_at_bottom = (self.scroll_animation.state() == QPropertyAnimation.Running
                          or scroll_bar.value() >= self.last_scroll_max - 50)
         self.last_scroll_max = scroll_bar.maximum()
-        if from_bottom is not None:
+        if from_bottom is None:
+            from_bottom = self.scroll_anchor
+        self.scroll_anchor = None
+        if from_bottom is not None and from_bottom <= scroll_bar.maximum():
             self.scroll_animation.stop()  # a stale animation would undo the pin
             scroll_bar.setValue(scroll_bar.maximum() - from_bottom)
             return
-        if was_at_bottom:
+        if was_at_bottom or from_bottom is not None:
             self.scroll_animation.stop()
             scroll_bar.setValue(scroll_bar.maximum())
 
@@ -145,6 +171,37 @@ class MessageCollection(QWidget):
         def on_play_click(self):
             self.parent.parent.on_send_message()
 
+    class QueuedBubbles(QWidget):
+        """The chat's queued messages, after its bubbles. Held ones move to
+        the input when clicked, ones sent to a member are read-only."""
+        def __init__(self, parent: QWidget):
+            super().__init__(parent.chat_widget)
+            self.parent: MessageCollection = parent
+            self.layout = CVBoxLayout(self)
+            self.layout.setSpacing(parent.chat_scroll_layout.spacing())
+            self.hide()
+            system.manager.runs.signals.item_updated.connect(self.on_queued)
+
+        def on_queued(self, context_id):
+            workflow = self.parent.workflow
+            if workflow and workflow.context_id == context_id:
+                self.load()
+
+        def load(self):
+            clear_layout(self.layout)
+            pending, held = system.manager.runs.queued(self.parent.workflow.context_id)
+            for i, text in enumerate(pending + held, start=-len(pending)):
+                bubble = QLabel(text, self, textFormat=Qt.PlainText, wordWrap=True)
+                bubble.setProperty('class', 'queued-bubble')
+                self.layout.addWidget(bubble)
+                if i < 0:
+                    bubble.setToolTip('Sent, waiting for the agent to take it up')
+                    continue
+                bubble.setToolTip('Click to edit')
+                bubble.setCursor(Qt.PointingHandCursor)
+                bubble.mousePressEvent = lambda event, i=i: self.parent.parent.edit_queued(i)
+            self.setVisible(bool(pending or held))
+
     @property
     def workflow(self):
         return getattr(self.parent, 'workflow', None)
@@ -153,6 +210,7 @@ class MessageCollection(QWidget):
         self.clear_bubbles()
         self.refresh()
         self.refresh_waiting_bar()
+        self.queued_bubbles.load()
 
     def refresh(self, block_autorun=False):  # todo block_autorun temp
         viewport = self.scroll_area.viewport()
@@ -163,6 +221,14 @@ class MessageCollection(QWidget):
             # this widget was re-pointed at the context mid-run, its history is
             # a different instance, so pull any new rows before rendering.
             self.workflow.message_history.refresh_messages()
+            messages = self.workflow.message_history.messages
+            self.last_shown_msg_id = next((
+                msg.id for msg in reversed(messages)
+                if get_bubble_attr(msg.role, 'show_bubble', True) and self.is_bubble_shown(msg)
+            ), None)
+            if not self.chat_bubbles and not self.subagent_groups:
+                self.loaded_from = len(messages)
+                self.prepend_bubbles()
             # get scroll position
             scroll_bar = self.scroll_area.verticalScrollBar()
             scroll_pos = scroll_bar.value()
@@ -179,8 +245,9 @@ class MessageCollection(QWidget):
             last_bubble_msg_id = last_container.bubble.msg_id if last_container else 0
 
             proc_cnt = 0
-            for msg in self.workflow.message_history.messages:
-                if msg.id <= last_bubble_msg_id:
+            for msg in messages[self.loaded_from:]:
+                if (msg.id <= last_bubble_msg_id or not get_bubble_attr(msg.role, 'show_bubble', True)
+                        or self.add_subagent_message(msg)):
                     continue
                 # if msg.member_id.count('.') > 0:
                 #     continue
@@ -200,6 +267,8 @@ class MessageCollection(QWidget):
                     bubble_container.hide()
                     bubble_container.deleteLater()
 
+            self.group_bubbles()
+
             # if last bubble is code then start timer
             if not block_autorun:
                 self.start_autorun()
@@ -214,6 +283,158 @@ class MessageCollection(QWidget):
             self.waiting_for_bar.load()
             if self.parent.__class__.__name__ == 'Page_Chat':
                 self.parent.workflow_settings.header_widget.widgets[1].load()
+
+    def prepend_bubbles(self):
+        """Load the page of bubbles before the earliest loaded message."""
+        messages = self.workflow.message_history.messages
+        visible_count = 0
+        while self.loaded_from > 0 and visible_count < self.page_size:
+            self.loaded_from -= 1
+            msg = messages[self.loaded_from]
+            if not get_bubble_attr(msg.role, 'show_bubble', True) or self.add_subagent_message(msg, prepend=True):
+                continue
+            container = MessageContainer(self, message=msg)
+            self.chat_bubbles.insert(0, container)
+            self.chat_scroll_layout.insertWidget(2, container)  # after the spacer
+            visible_count += not container.isHidden()
+        self.update_top_spacer()
+        if self.chat_bubbles and self.isHidden():
+            self.parent.resize_for_context()
+
+    def add_subagent_message(self, msg, prepend=False):
+        """Add a subagent's message to its group, which sits at the
+        subagent's first message. Returns whether it was a subagent's."""
+        subagent_id = (msg.log or {}).get('parent_tool_use_id')
+        if not subagent_id or not self.is_bubble_shown(msg):
+            return bool(subagent_id)
+        group = self.subagent_groups.get(subagent_id)
+        if group is None:
+            call = next((m for m in self.workflow.message_history.messages
+                         if m.role == 'agent_tool' and subagent_id in m.content[:60]), None)
+            data = try_parse_json(call.content)[1] if call else None
+            title = data.get('input', {}).get('description', '') if isinstance(data, dict) else ''
+            group = self.subagent_groups[subagent_id] = SubagentGroup(self, html.escape(title))
+            if not prepend:  # after the latest earlier bubble or group
+                earlier = [(c.bubble.msg_id, c.group or c) for c in self.chat_bubbles if 0 < c.bubble.msg_id < msg.id]
+                earlier += [(g.messages[0].id, g) for g in self.subagent_groups.values() if g.messages]
+                anchor = max(earlier, key=lambda e: e[0], default=(0, None))[1]
+                self.chat_scroll_layout.insertWidget(self.chat_scroll_layout.indexOf(anchor) + 1 if anchor else 2, group)
+        if prepend:
+            self.chat_scroll_layout.removeWidget(group)
+            self.chat_scroll_layout.insertWidget(2, group)  # after the spacer
+        group.add(msg, prepend)
+        return True
+
+    def update_top_spacer(self):
+        """Size the spacer to the estimated height of the unloaded bubbles,
+        so the scrollbar spans the whole chat."""
+        config = system.manager.config
+        font = QFont(config.get('display.text_font', ''))
+        font.setPixelSize(config.get('display.text_size', 15))
+        metrics = QFontMetrics(font)
+        text_width = self.scroll_area.viewport().width() - 80  # avatar, buttons
+        chars_per_line = max(1, text_width // metrics.averageCharWidth())
+        max_height = float('inf')
+        if config.get('display.collapse_large_bubbles', True):
+            max_height = config.get('display.collapse_ratio', 0.5) * find_main().height()
+
+        show_role = {}
+        height = 0
+        for msg in self.workflow.message_history.messages[:self.loaded_from]:
+            if msg.role not in show_role:
+                show_role[msg.role] = get_bubble_attr(msg.role, 'show_bubble', True)
+            if not (show_role[msg.role] and self.is_bubble_shown(msg)) or (msg.log or {}).get('parent_tool_use_id'):
+                continue
+            lines = sum(len(line) // chars_per_line + 1 for line in msg.content.split('\n'))
+            bubble_height = lines * metrics.lineSpacing() + 12  # frame, margins
+            height += min(bubble_height, max_height) + self.chat_scroll_layout.spacing()
+        # Qt layouts can't place widgets beyond QLAYOUTSIZE_MAX (524287px)
+        self.top_spacer.changeSize(0, min(int(height), 300_000))
+        self.chat_scroll_layout.invalidate()
+
+    def is_group(self):
+        """Whether members with more than 2 names show bubbles"""
+        options = self.workflow.config.get('options', {})
+        names = lambda wf: set().union(*(
+            names(m) if options.get('show_nested_bubbles') and m.config.get('_TYPE') == 'workflow'
+            else {get_member_name_from_config(m.config)}
+            for m in wf.get_members()
+            if options.get('show_hidden_bubbles') or not m.config.get('group.hide_bubbles')))
+        return len(names(self.workflow)) > 2
+
+    def is_bubble_shown(self, message):
+        """A single-member workflow is shown as its member, so its members'
+        messages aren't nested and its own copy of their output is hidden.
+        Errors are always shown."""
+        if message.role == 'error':
+            return True
+        chain = [self.workflow]
+        for local_id in message.member_id.split('.'):
+            if getattr(chain[-1], '_lazy', False) and not chain[-1].members:
+                chain[-1].load_members()
+            chain.append(getattr(chain[-1], 'members', {}).get(local_id))
+        *ancestors, member = chain[1:]
+        is_workflow = lambda m: m is not None and m.config.get('_TYPE') == 'workflow'
+        is_single = lambda m: is_workflow(m) and sum(c.config.get('_TYPE') != 'user' for c in m.members.values()) == 1
+        options = self.workflow.config.get('options', {})
+        show_nested = options.get('show_nested_bubbles', False)
+        hidden = any(m and m.config.get('group.hide_bubbles') for m in chain[1:]) and not options.get('show_hidden_bubbles')
+        nested = not show_nested and not all(map(is_single, ancestors))
+        nested_copy = message.id != -1 and is_workflow(member) and (show_nested or is_single(member))
+        return not (hidden or nested or nested_copy)
+
+    def load_older_bubbles(self):
+        """Prepend older bubbles when scrolled within a page of the loaded ones."""
+        scroll_bar = self.scroll_area.verticalScrollBar()
+        near_loaded = scroll_bar.value() <= self.top_spacer.sizeHint().height() + scroll_bar.pageStep()
+        if self.loaded_from == 0 or not near_loaded:
+            return
+        viewport = self.scroll_area.viewport()
+        viewport.setUpdatesEnabled(False)
+        safe_single_shot(0, lambda: viewport.setUpdatesEnabled(True))
+        self.scroll_anchor = scroll_bar.maximum() - scroll_bar.value()
+        with self.workflow.message_history.thread_lock:
+            self.prepend_bubbles()
+            self.group_bubbles()
+
+    def group_bubbles(self):
+        """Fold each run of unimportant bubbles from one member into a
+        collapsed group, once an important bubble follows it."""
+        runs, pending, run = [], [], []
+        for container in self.chat_bubbles:
+            if not self.is_bubble_shown(container.message):
+                continue
+            if container.message.role in self.important_roles:
+                runs += pending + [run]
+                pending, run = [], []
+            elif getattr(container.bubble, 'awaiting_approval', lambda: False)():
+                pending.append(run)
+                run = []
+            else:
+                if run and run[-1].member_id != container.member_id:
+                    pending.append(run)
+                    run = []
+                run.append(container)
+        wanted = [tuple(r) for r in runs if len(r) > 1]
+
+        for group in list(self.groups):
+            if tuple(group.containers) not in wanted:
+                self.ungroup(group)
+        grouped = {tuple(g.containers) for g in self.groups}
+        for containers in wanted:
+            if containers not in grouped:
+                self.groups.append(MessageGroup(self, list(containers)))
+
+    def ungroup(self, group):
+        index = self.chat_scroll_layout.indexOf(group)
+        for container in reversed(group.containers):
+            container.group = None
+            group.body_layout.removeWidget(container)
+            if container in self.chat_bubbles:
+                self.chat_scroll_layout.insertWidget(index, container)
+        self.groups.remove(group)
+        self.chat_scroll_layout.removeWidget(group)
+        group.deleteLater()
 
     def start_autorun(self):
         if len(self.chat_bubbles) == 0:
@@ -236,8 +457,9 @@ class MessageCollection(QWidget):
         # if last_bubble:
         #     last_bubble.check_and_toggle_buttons()
         self.chat_bubbles.insert(index, msg_container)
-        self.chat_scroll_layout.addWidget(msg_container)
+        self.chat_scroll_layout.insertWidget(self.chat_scroll_layout.indexOf(self.queued_bubbles), msg_container)
         self.last_member_bubbles[(bubble.role, bubble.member_id)] = self.chat_bubbles[-1]
+        self.group_bubbles()
         if self.isHidden():  # the first message of an empty chat
             self.parent.resize_for_context()
         # msg_container.check_and_toggle_buttons()
@@ -250,6 +472,18 @@ class MessageCollection(QWidget):
             self.chat_scroll_layout.removeWidget(bubble_container)
             # bubble_container.hide()  # can't use deleteLater() todo
             bubble_container.deleteLater()
+        while self.groups:
+            group = self.groups.pop()
+            self.chat_scroll_layout.removeWidget(group)
+            group.deleteLater()
+        self.remove_subagent_groups()
+
+    def remove_subagent_groups(self, since_msg_id=0):
+        for subagent_id, group in list(self.subagent_groups.items()):
+            if group.messages[0].id >= since_msg_id:
+                del self.subagent_groups[subagent_id]
+                self.chat_scroll_layout.removeWidget(group)
+                group.deleteLater()
 
     def remove_messages_since(self, msg_id):
         with self.workflow.message_history.thread_lock:
@@ -262,6 +496,8 @@ class MessageCollection(QWidget):
                 bubble_cont.deleteLater()
                 if bubble_msg_id == msg_id:
                     break
+            self.remove_subagent_groups(since_msg_id=msg_id)
+            self.group_bubbles()
             self.last_member_bubbles.clear()
 
             index = next((i for i, msg in enumerate(self.workflow.message_history.messages) if msg.id == msg_id),
@@ -339,10 +575,10 @@ class MessageCollection(QWidget):
         if not self.workflow:
             return
 
-        workflow_is_multi_member = self.workflow.count_members() > 1
         show_waiting_bar_when = system.manager.config.get('display.show_waiting_bar', 'In Group')
-        show_waiting_bar = ((show_waiting_bar_when == 'In Group' and workflow_is_multi_member)
-                            or show_waiting_bar_when == 'Always')
+        show_waiting_bar = (((show_waiting_bar_when == 'In Group' and self.is_group())
+                             or show_waiting_bar_when == 'Always')
+                            and not system.manager.runs.is_running(self.workflow.context_id))
         if show_waiting_bar and set_visibility is not None:
             show_waiting_bar = set_visibility
         self.waiting_for_bar.setVisible(show_waiting_bar)
@@ -358,6 +594,9 @@ class MessageCollection(QWidget):
             if event.type() == QEvent.Resize and watched is self.scroll_area.viewport():
                 for container in self.chat_bubbles:  # scrollbar toggled: re-fit bubbles
                     container.bubble.updateGeometry()
+                if self.loaded_from:
+                    self.update_top_spacer()
+                self.sticky_header.refresh()
                 return False
 
             if event.type() == QEvent.Wheel:
@@ -387,6 +626,151 @@ class MessageCollection(QWidget):
         super().resizeEvent(event)
 
 
+class GroupHeader(QWidget):
+    """Expand toggle and label of a group"""
+    def __init__(self, parent, target, on_label_click):
+        super().__init__(parent)
+        layout = CHBoxLayout(self)
+        layout.addSpacing(6)
+        self.toggle_button = ToggleIconButton(
+            parent=self,
+            icon_path=':/resources/icon-arrow-left.png',
+            icon_path_checked=':/resources/icon-expanded.png',
+            target=target,
+            tooltip='Expand',
+            tooltip_checked='Collapse',
+        )
+        self.toggle_button.setFixedSize(32, 24)
+        self.toggle_button.setProperty('class', 'plain-button')
+        layout.addWidget(self.toggle_button)
+        self.label = QLabel(self)
+        self.label.setProperty("class", "bubble-name-label")
+        self.label.mousePressEvent = lambda event: on_label_click()
+        layout.addWidget(self.label)
+        layout.addStretch(1)
+
+
+class StickyGroupHeader(GroupHeader):
+    """Header of the expanded group scrolled past, frozen over the top of the viewport"""
+    def __init__(self, collection):
+        super().__init__(collection.scroll_area.viewport(), self.collapse_group, self.scroll_to_group)
+        self.collection = collection
+        self.group = None
+        self.setObjectName('stickyGroupHeader')
+        self.setAttribute(Qt.WA_StyledBackground)
+        self.toggle_button.setChecked(True)
+        self.hide()
+
+    def refresh(self):
+        offset = self.collection.chat_widget.y()
+        groups = self.collection.groups + list(self.collection.subagent_groups.values())
+        self.group, top = next(
+            ((g, y) for g in groups if not g.body.isHidden() and g.isVisible()
+             and (y := g.y() + offset) < 0 < y + g.height()),
+            (None, 0))
+        if not self.group:
+            self.hide()
+            return
+        height = self.group.header.height()
+        self.label.setText(self.group.label.text())
+        self.setGeometry(0, min(0, top + self.group.height() - height), self.parentWidget().width(), height)
+        self.show()
+        self.raise_()
+
+    def scroll_to_group(self):
+        self.collection.release_scroll_pos()
+        self.collection.scroll_area.verticalScrollBar().setValue(self.group.y())
+
+    def collapse_group(self):
+        self.toggle_button.setChecked(True)
+        self.group.toggle()
+        self.scroll_to_group()
+
+
+class MessageGroup(QWidget):
+    """Collapsible group of consecutive unimportant bubbles"""
+    def __init__(self, parent, containers, title=''):
+        super().__init__(parent=parent.chat_widget)
+        self.containers = containers
+        self.title = title
+        self.steps = self.adds = self.dels = 0
+        self.cwd = getattr(parent.workflow, 'params', {}).get('cwd')
+        self.layout = CVBoxLayout(self)
+
+        self.header = GroupHeader(self, self.toggle, lambda: self.toggle_button.click())
+        self.toggle_button, self.label = self.header.toggle_button, self.header.label
+        self.layout.addWidget(self.header)
+
+        self.body = QWidget(self)
+        self.body_layout = CVBoxLayout(self.body)
+        self.body_layout.setSpacing(parent.chat_scroll_layout.spacing())
+        self.body.hide()
+        self.layout.addWidget(self.body)
+
+        for container in containers:
+            self.count(container.message)
+        self.update_label()
+        if containers:
+            parent.chat_scroll_layout.insertWidget(parent.chat_scroll_layout.indexOf(containers[0]), self)
+        for container in containers:
+            container.group = self
+            parent.chat_scroll_layout.removeWidget(container)
+            self.body_layout.addWidget(container)
+
+    def count(self, message):
+        self.steps += 1
+        data = try_parse_json(message.content)[1]
+        diff = data.get('diff') if isinstance(data, dict) and not data.get('failed') else None
+        if diff and self.cwd and os.path.abspath(diff.get('path', '')).startswith(os.path.join(self.cwd, '')):
+            rows = build_diff_rows(
+                (diff.get('old_text') or '').splitlines(),
+                (diff.get('new_text') or '').splitlines(), 1)
+            self.adds += sum(r[2] == '+' for r in rows)
+            self.dels += sum(r[2] == '-' for r in rows)
+
+    def update_label(self):
+        text = f'{self.title} · {self.steps} steps' if self.title else f'{self.steps} steps'
+        if self.adds or self.dels:
+            text += (f'&nbsp;&nbsp;<span style="color:{DIFF_ADD_COLOR}">+{self.adds}</span>'
+                     f' <span style="color:{DIFF_DEL_COLOR}">-{self.dels}</span>')
+        self.label.setText(text)
+
+    def toggle(self):
+        self.body.setHidden(not self.body.isHidden())
+        self.toggle_button.setChecked(not self.body.isHidden())
+
+
+class SubagentGroup(MessageGroup):
+    """Collapsible group of one subagent's messages, whose bubbles are
+    built when it's first expanded"""
+    def __init__(self, parent, title):
+        super().__init__(parent, [], title)
+        self.collection = parent
+        self.messages = []
+
+    def add(self, message, prepend=False):
+        if not prepend and self.messages and message.id <= self.messages[-1].id:
+            return
+        index = 0 if prepend else len(self.messages)
+        self.messages.insert(index, message)
+        self.count(message)
+        self.update_label()
+        if self.containers:
+            self.build_bubble(index)
+
+    def build_bubble(self, index):
+        container = MessageContainer(self.collection, message=self.messages[index])
+        container.group = self
+        self.containers.insert(index, container)
+        self.body_layout.insertWidget(index, container)
+
+    def toggle(self):
+        if not self.containers:
+            for index in range(len(self.messages)):
+                self.build_bubble(index)
+        super().toggle()
+
+
 class MessageContainer(QWidget):
     """Container widget for the avatar, bubble and buttons"""
     def __init__(self, parent, message):
@@ -398,8 +782,9 @@ class MessageContainer(QWidget):
 
         self.member_id: str = None
         self.member_config: Dict[str, Any] = {}
+        self.group: Optional[MessageGroup] = None
 
-        from utils.messages import Message
+        from plugins.workflows.utils.messages import Message
         self.bubble: MessageBubble = None
         self.branch_msg_id: int = None
         self.child_branches = None
@@ -419,6 +804,18 @@ class MessageContainer(QWidget):
         with block_signals(self):
             self.load_message(message)
 
+    def apply_stylesheet(self):
+        if not self.profile_pic_label:
+            return
+        agent_avatar_path = get_avatar_paths_from_config(self.member_config)
+        diameter = 25  # msg_role_config.get(
+        #     'display.bubble_image_size', 20
+        # )
+        circular_pixmap = path_to_pixmap(agent_avatar_path, diameter=diameter)
+        if not self.member_config:
+            circular_pixmap = colorize_pixmap(circular_pixmap)
+        self.profile_pic_label.setPixmap(circular_pixmap)
+
     def load_message(self, message):
         clear_layout(self.layout)
         for name in [n for n, v in vars(self).items() if hasattr(v, '_ap_message_button')]:
@@ -427,7 +824,7 @@ class MessageContainer(QWidget):
 
         workflow = self.parent.workflow
         self.member_id = message.member_id
-        member = workflow.members.get(self.member_id, None)
+        member = workflow.get_member_by_full_member_id(self.member_id)
         self.member_config = getattr(member, 'config') if member else {}
         self.message = message
 
@@ -444,26 +841,17 @@ class MessageContainer(QWidget):
         self.bubble = bubble_class(parent=self, message=message)
 
 
-        context_is_multi_member = workflow.count_members() > 1
+        context_is_multi_member = self.parent.is_group()
         show_avatar_when = config.get('display.show_bubble_avatar', 'In Group')
         show_name_when = config.get('display.show_bubble_name', 'In Group')
         show_avatar = (show_avatar_when == 'In Group' and context_is_multi_member) or show_avatar_when == 'Always'
         show_name = (show_name_when == 'In Group' and context_is_multi_member) or show_name_when == 'Always'
 
         if show_avatar:
-            agent_avatar_path = get_avatar_paths_from_config(member.config if member else {})
-            diameter = 25  # msg_role_config.get(
-            #     'display.bubble_image_size', 20
-            # )
-            diameter = int(diameter) if diameter else 0
-            circular_pixmap = path_to_pixmap(agent_avatar_path, diameter=diameter)
-            if not self.member_config:
-                circular_pixmap = colorize_pixmap(circular_pixmap)
-
             self.profile_pic_label = QLabel(self)
-            self.profile_pic_label.setPixmap(circular_pixmap)
+            self.apply_stylesheet()
             self.profile_pic_label.setFixedSize(30, 30)
-            self.profile_pic_label.mousePressEvent = self.view_log
+            self.profile_pic_label.mousePressEvent = lambda event: self.view_log()
 
             image_container = QWidget(self)
             image_container_layout = CVBoxLayout(image_container)
@@ -481,7 +869,9 @@ class MessageContainer(QWidget):
 
         if show_name:
             bubble_v_layout.setContentsMargins(0, 5, 0, 0)
-            member_name = get_member_name_from_config(self.member_config)
+            caller = message.role == 'user' and self.member_config.get('_TYPE') == 'live_agent' and sql.get_scalar(
+                "SELECT json_extract(metadata, '$.caller') FROM contexts WHERE id = ?", (workflow.context_id,))
+            member_name = caller or get_member_name_from_config(self.member_config)
 
             self.member_name_label = QLabel(member_name)
             self.member_name_label.setProperty("class", "bubble-name-label")
@@ -566,6 +956,7 @@ class MessageContainer(QWidget):
         )
         # connect to toggle_collapse
         self.collapse_button.setFixedSize(32, 24)
+        self.collapse_button.setProperty('class', 'plain-button')
         # self.collapse_button.hide()
         self.button_layout.addWidget(self.collapse_button)
 
@@ -580,6 +971,7 @@ class MessageContainer(QWidget):
                 tooltip_checked='Enable Markdown',
             )
             self.markdown_button.setFixedSize(32, 24)
+            self.markdown_button.setProperty('class', 'plain-button')
             self.markdown_button.setChecked(not getattr(self.bubble, 'enable_markdown', False))
             self.button_layout.addWidget(self.markdown_button)
 
@@ -611,14 +1003,7 @@ class MessageContainer(QWidget):
         self.layout.addLayout(self.button_layout)
         self.layout.addStretch(1)
 
-        member_hidden = self.member_config.get('group.hide_bubbles', False)
-
-        show_hidden = workflow.config.get('config', {}).get('show_hidden_bubbles', False)
-        show_nested = workflow.config.get('config', {}).get('show_nested_bubbles', False)
-        self.setVisible(not (
-            (self.member_id.count('.') > 0 and not show_nested)
-            or (member_hidden and not show_hidden)
-        ))
+        self.setVisible(self.parent.is_bubble_shown(message))
 
         self.bubble.append_text(message.content)
         self.check_and_toggle_collapse_button()
@@ -736,6 +1121,8 @@ class MessageContainer(QWidget):
     def check_and_toggle_collapse_button(self):
         if self.message.id == 8875:
             pass
+        if self.isHidden():
+            return
         if hasattr(self, 'collapse_button'):
             enable_collapse = system.manager.config.get('display.collapse_large_bubbles', True)
 
@@ -755,14 +1142,13 @@ class MessageContainer(QWidget):
             bubbles = self.parent.chat_bubbles
             last_bubble_id = bubbles[-1].bubble.msg_id if bubbles else None
             # container_is_last = self.parent.chat_bubbles[-1].bubble.msg_id == self if self.parent.chat_bubbles else True  # (self not in self.parent.chat_bubbles) or last_bubble_id == self.bubble.msg_id
-            messages = self.parent.workflow.message_history.messages
-            last_message_id = messages[-1].id if messages else None
-            container_is_last = self.bubble.msg_id == -1 or self.bubble.msg_id == last_message_id
             if self.collapse_button.isVisibleTo(self) != too_big:
                 self.collapse_button.setVisible(too_big)  # is_under_mouse and too_big)
                 self.bubble.updateGeometry()  # its width reserves the visible buttons
-            if too_big and not self.bubble.collapsed and not container_is_last and not getattr(self.bubble, 'is_edit_mode', False):
-                self.collapse_button.click()
+            if too_big and not self.bubble.collapsed and not getattr(self.bubble, 'is_edit_mode', False):
+                container_is_last = self.bubble.msg_id in (-1, self.parent.last_shown_msg_id)
+                if not container_is_last:
+                    self.collapse_button.click()
             else:
                 pass
 
@@ -815,6 +1201,28 @@ class MessageContainer(QWidget):
         log_window.show()
         self.log_windows.append(log_window)
 
+    def member_class(self):
+        member_type = (self.bubble.log or {}).get('member_type')
+        return member_type and system.manager.modules.get_module_class('Members', module_name=member_type)
+
+    @qasync.asyncSlot()
+    async def view_context(self):
+        """Show the full context the model had for this message, from the
+        member's ``message_context``."""
+        context = await asyncio.to_thread(self.member_class().message_context, self.bubble.log)
+        if not context:
+            display_message(message='No logged request found for this message', icon=QMessageBox.Warning)
+            return
+
+        window = QMainWindow()
+        window.setWindowTitle('Message Context')
+        window.resize(900, 900)
+        text_edit = QPlainTextEdit(context)
+        text_edit.setReadOnly(True)
+        window.setCentralWidget(text_edit)
+        window.show()
+        self.log_windows.append(window)
+
     def goto_member(self):
         full_member_id = self.bubble.log.get('member_id')
         workflow_settings = find_workflow_widget(self)
@@ -824,8 +1232,6 @@ class MessageContainer(QWidget):
         # if page_chat:
             # if not page_chat.workflow_settings.isVisible():
             #     page_chat.workflow_settings.header_widget.widgets[1].agent_name_clicked(None)
-        if not workflow_settings.isVisible():
-            workflow_settings.header_widget.widgets[1].agent_name_clicked(None)
 
     def search_web(self):
         search_text = ''
@@ -967,6 +1373,13 @@ class MessageContainer(QWidget):
                     'visibility_predicate': lambda: parent.bubble.log is not None,
                 },
                 {
+                    'text': 'View context',
+                    'target': parent.view_context,
+                    'visibility_predicate': lambda:
+                        bool(parent.bubble.log and parent.bubble.log.get('uuid'))
+                        and hasattr(parent.member_class(), 'message_context'),
+                },
+                {
                     'text': 'Goto member',
                     'target': parent.goto_member,
                     'visibility_predicate': lambda: 
@@ -986,6 +1399,7 @@ class MessageContainer(QWidget):
             self.countdown_stopped = False
             self.setIcon(QIcon())  # Initially, set an empty icon
             self.setFixedSize(22, 22)
+            self.setFlat(True)
             self.clicked.connect(self.on_clicked)
             self.timer = QTimer(self)
             self.hide()
@@ -1054,7 +1468,6 @@ class MessageButtonBar(QWidget):
         super().__init__(parent=parent)
         self.parent = parent
         self.mic_button = self.MicButton(self)
-        self.enhance_button = TextEnhancerButton(self, self.parent, key='main_input')
         self.edit_button = self.EditButton(self)
         self.screenshot_button = self.ScreenshotButton(self)
 
@@ -1065,7 +1478,6 @@ class MessageButtonBar(QWidget):
         self.layout.addLayout(h_layout)
 
         h2_layout = CHBoxLayout()
-        h2_layout.addWidget(self.enhance_button)
         h2_layout.addWidget(self.screenshot_button)
         self.layout.addLayout(h2_layout)
 

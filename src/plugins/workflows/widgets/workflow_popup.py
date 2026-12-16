@@ -5,6 +5,7 @@ from PIL import Image
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog
 
+from gui import system
 from gui.gui_utils.helpers import find_main
 from gui.gui_utils.layouts import CVBoxLayout
 from plugins.workflows.widgets.multi_preview import MultiPreview
@@ -41,8 +42,7 @@ async def _run(parent, entity_uuid, entity_table, filepath, on_result):
         chat_title=f'{entity_name}: {os.path.basename(filepath)}',
     )
     try:
-        from plugins.workflows.utils.runs import get_run_manager
-        await get_run_manager().start(workflow, notify=False)
+        await system.manager.runs.start(workflow, notify=False)
     except Exception as e:
         display_message(f"Workflow error: {e}", "Run Workflow")
         return

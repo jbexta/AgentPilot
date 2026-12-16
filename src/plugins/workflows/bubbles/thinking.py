@@ -4,6 +4,8 @@ from plugins.workflows.bubbles import MessageBubble
 
 
 class ThinkingBubble(MessageBubble):
+    llm_visible = False
+
     def __init__(self, parent, message):
         self._expanded = False
         super().__init__(parent=parent, message=message)

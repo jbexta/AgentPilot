@@ -1,9 +1,11 @@
 import asyncio
+import codecs
 import heapq
 import os
 import sys
 import shutil
 import stat
+import subprocess
 from datetime import datetime
 from pathlib import Path
 from typing import List
@@ -16,13 +18,12 @@ from PySide6.QtCore import *
 from PySide6.QtGui import *
 
 from gui.gui_utils.custom_menu import CustomMenu
-from gui.gui_utils.helpers import clear_layout
 from gui.gui_utils.icon_button import IconButton
 from gui.gui_utils.layouts import CHBoxLayout, CVBoxLayout
 from gui import system
-from gui.widgets.config_joined import ConfigJoined
 from gui.widgets.config_widget import ConfigWidget
-from utils.helpers import display_message, display_message_box, format_llm_tools, get_text, llm_tool, readable_class_name, set_module_type
+from utils import module_mirror
+from utils.helpers import display_message, display_message_box, format_llm_tools, get_text, llm_tool, readable_class_name, set_module_type, tr
 
 
 class ThumbnailIconProvider(QFileIconProvider):
@@ -39,14 +40,24 @@ class ThumbnailIconProvider(QFileIconProvider):
 
 
 class ColoredFileSystemModel(QFileSystemModel):
-    def __init__(self, color_for):
+    def __init__(self, color_for, drop_handler):
         super().__init__()
         self.color_for = color_for
+        self.drop_handler = drop_handler
 
     def data(self, index, role=Qt.DisplayRole):
         if role == Qt.ForegroundRole and index.column() == 0:
             return self.color_for(self.filePath(index), self.isDir(index))
         return super().data(index, role)
+
+    def flags(self, index):
+        flags = super().flags(index)
+        if self.isDir(index):
+            flags |= Qt.ItemIsDropEnabled
+        return flags
+
+    def dropMimeData(self, data, action, row, column, parent):
+        return self.drop_handler(data, action, self.filePath(parent))
 
 
 class LazyFileSystemModel(QAbstractItemModel):
@@ -70,6 +81,7 @@ class LazyFileSystemModel(QAbstractItemModel):
         self._sort_order = Qt.AscendingOrder
         self.show_hidden = False
         self.color_for = None
+        self.drop_handler = None
 
     def setRootPath(self, path: str):
         """Set the root directory to display."""
@@ -284,6 +296,30 @@ class LazyFileSystemModel(QAbstractItemModel):
 
         return None
 
+    def flags(self, index: QModelIndex) -> Qt.ItemFlags:
+        flags = super().flags(index)
+        if not index.isValid():
+            return flags | Qt.ItemIsDropEnabled
+        flags |= Qt.ItemIsDragEnabled
+        if self.isDir(index):
+            flags |= Qt.ItemIsDropEnabled
+        return flags
+
+    def supportedDropActions(self) -> Qt.DropActions:
+        return Qt.CopyAction | Qt.MoveAction
+
+    def mimeTypes(self) -> List[str]:
+        return ['text/uri-list']
+
+    def mimeData(self, indexes) -> QMimeData:
+        mime_data = QMimeData()
+        mime_data.setUrls([QUrl.fromLocalFile(self.filePath(i)) for i in indexes if i.column() == 0])
+        return mime_data
+
+    def dropMimeData(self, data, action, row, column, parent) -> bool:
+        target = self.filePath(parent) if parent.isValid() else self._root_path
+        return self.drop_handler(data, action, target)
+
     def headerData(self, section: int, orientation: Qt.Orientation, role: int = Qt.DisplayRole):
         if orientation == Qt.Horizontal and role == Qt.DisplayRole:
             if 0 <= section < len(self.COLUMNS):
@@ -304,12 +340,6 @@ class LazyFileSystemModel(QAbstractItemModel):
             return self._filtered_items[index.row()].is_dir(follow_symlinks=False)
         except (PermissionError, OSError):
             return False
-
-    def fileName(self, index: QModelIndex) -> str:
-        """Return the file name for the given index."""
-        if not index.isValid() or index.row() >= len(self._filtered_items):
-            return ''
-        return self._filtered_items[index.row()].name
 
     def size(self, index: QModelIndex) -> int:
         """Return the file size for the given index."""
@@ -333,6 +363,16 @@ class LazyFileSystemModel(QAbstractItemModel):
 
 
 RECENT_SKIP_DIRS = {'node_modules', '__pycache__', 'venv', 'site-packages'}
+
+
+def is_text_file(path):
+    try:
+        with open(path, 'rb') as f:
+            sample = f.read(8192)
+        codecs.getincrementaldecoder('utf-8')().decode(sample)
+    except (OSError, UnicodeDecodeError):
+        return False
+    return b'\0' not in sample
 
 
 def scan_recent_files(root: Path, extensions: set, max_files=25, max_entries=50000):
@@ -414,8 +454,8 @@ class FileTreeExtension(QWidget):
     def item_color(self, path, is_dir):
         return None
 
-    def add_context_actions(self, menu, paths):
-        pass
+    def context_menu_items(self, paths):
+        return []
 
     def options_menu_schema(self):
         return []
@@ -545,9 +585,7 @@ class FileTree(ConfigWidget):
 
         if self.fixed_directory:
             self.path_bar.hide()
-            self.nav_panel.back_btn.hide()
-            self.nav_panel.forward_btn.hide()
-            self.nav_panel.up_btn.hide()
+            self.nav_panel.history_menu.hide()
 
     @lru_cache(maxsize=128)
     def _check_path_exists(self, path):
@@ -611,7 +649,7 @@ class FileTree(ConfigWidget):
             self.path_bar.set_path(path)
             self.file_view.load_directory(path)
             self.nav_panel.set_current_path(path)
-            self.update_toolbar_state()
+            self.nav_panel.history_menu.reload_predicates()
             self.refresh_extensions()
 
             if update_page_path:
@@ -666,12 +704,6 @@ class FileTree(ConfigWidget):
         if parent != self.current_path:  # Not at root
             self.navigate_to(parent)
 
-    def update_toolbar_state(self):
-        """Update toolbar button states based on current state."""
-        self.nav_panel.back_btn.setEnabled(self.history_index > 0)
-        self.nav_panel.forward_btn.setEnabled(self.history_index < len(self.history) - 1)
-        self.nav_panel.up_btn.setEnabled(self.current_path.parent != self.current_path)
-
     def handle_item_activation(self, item_name: str):
         """Handle double-click or enter on a file/directory item."""
         item_path = self.current_path / item_name
@@ -690,15 +722,11 @@ class FileTree(ConfigWidget):
             if sys.platform == "win32":
                 os.startfile(file_path_str)
             elif sys.platform == "darwin":  # macOS
-                os.system(f"open '{file_path_str}'")
+                subprocess.run(['open', file_path_str])
             else:  # Linux and other Unix-like systems
-                os.system(f"xdg-open '{file_path_str}'")
+                subprocess.run(['xdg-open', file_path_str])
         except Exception as e:
             display_message(f"Error opening file: {str(e)}", "Error")
-
-    def get_current_file(self):
-        """Get the currently selected file, if any."""
-        return self.current_file
 
     def get_agent_visualisation(self, refs):
         from textwrap import indent
@@ -827,9 +855,9 @@ class FileTree(ConfigWidget):
         selected_items = self.file_view.get_selected_items()
         self.status_bar.update_selection_info(selected_items, self.current_path)
         
-    def _add_extra_file_actions(self, menu, file_path):
-        """Hook for subclasses to add extra context-menu actions for files."""
-        pass
+    def _extra_file_items(self, file_path):
+        """Hook for subclasses to add extra context-menu items for files."""
+        return []
 
     def set_clipboard(self, file_paths: List[Path], cut: bool = False):
         """Place file paths on the clipboard, optionally marked as a cut operation."""
@@ -847,24 +875,38 @@ class FileTree(ConfigWidget):
         if not mime_data.hasUrls():
             return
 
-        target = Path(target_dir) if target_dir else self.current_path
+        is_cut = bytes(mime_data.data(self.CUT_MIME_TYPE)) == b'1'
+        sources = [Path(url.toLocalFile()) for url in mime_data.urls()]
+        if is_cut:
+            # A cut can only be pasted once
+            QApplication.clipboard().clear()
+        self.transfer_files(sources, Path(target_dir) if target_dir else self.current_path, move=is_cut)
+
+    def drop_urls(self, mime_data: QMimeData, action: Qt.DropAction, target: str) -> bool:
+        """Move or copy dropped files into the target directory, after the drag has finished."""
+        if not target or action not in (Qt.CopyAction, Qt.MoveAction):
+            return False
+        sources = [Path(url.toLocalFile()) for url in mime_data.urls()]
+        QTimer.singleShot(0, lambda: self.transfer_files(sources, Path(target), move=action == Qt.MoveAction))
+        return True
+
+    def transfer_files(self, sources: List[Path], target: Path, move: bool):
+        """Move or copy files/folders into the target directory."""
         if not target.is_dir():
             target = target.parent
 
-        is_cut = bytes(mime_data.data(self.CUT_MIME_TYPE)) == b'1'
         errors = []
-        for url in mime_data.urls():
-            src = Path(url.toLocalFile())
+        for src in sources:
             try:
                 if not src.exists():
                     continue
                 # Prevent pasting a folder into itself or its own subfolder
                 if src == target or (src.is_dir() and str(target).startswith(str(src) + os.sep)):
-                    errors.append(f"{src.name}: cannot paste a folder into itself")
+                    errors.append(f"{src.name}: cannot put a folder into itself")
                     continue
 
                 dest = target / src.name
-                if is_cut:
+                if move:
                     if dest == src:
                         continue
                     if dest.exists():
@@ -878,15 +920,13 @@ class FileTree(ConfigWidget):
                         shutil.copytree(str(src), str(dest))
                     else:
                         shutil.copy2(str(src), str(dest))
+                module_mirror.trust(dest)
             except Exception as e:
                 errors.append(f"{src.name}: {str(e)}")
 
-        if is_cut:
-            # A cut can only be pasted once
-            QApplication.clipboard().clear()
-
         if errors:
-            display_message("Some items could not be pasted:\n" + "\n".join(errors), "Paste Errors")
+            action = 'moved' if move else 'copied'
+            display_message(f"Some items could not be {action}:\n" + "\n".join(errors), f"{action.capitalize()} Errors")
 
         self.refresh_views()
 
@@ -907,7 +947,7 @@ class FileTree(ConfigWidget):
 
     def show_context_menu_for_path(self, view: QWidget, position: QPoint, index: QModelIndex = None):
         """Shared context menu handler for both FileView and NavigationPanel."""
-        menu = QMenu(view)
+        can_paste = QApplication.clipboard().mimeData().hasUrls()
 
         # Get file path from the appropriate model based on the view
         if index and index.isValid():
@@ -925,60 +965,53 @@ class FileTree(ConfigWidget):
             else:
                 target_paths = [file_path]
 
+            schema = []
             if file_path.is_file():
-                open_action = menu.addAction("Open")
-                open_action.triggered.connect(lambda: self.open_file(file_path))
-                self._add_extra_file_actions(menu, file_path)
+                schema.append({'text': 'Open', 'target': lambda: self.open_file(file_path)})
+                schema += self._extra_file_items(file_path)
 
             for extension in self.extensions:
-                extension.add_context_actions(menu, target_paths)
+                schema += extension.context_menu_items(target_paths)
 
-            rename_action = menu.addAction("Rename")
-            rename_action.triggered.connect(lambda: self.file_view.rename_item(file_path))
-
-            menu.addSeparator()
-
-            copy_action = menu.addAction("Copy")
-            copy_action.triggered.connect(lambda: self.file_view.copy_items(target_paths))
-
-            cut_action = menu.addAction("Cut")
-            cut_action.triggered.connect(lambda: self.file_view.cut_items(target_paths))
-
-            if file_path.is_dir():
-                paste_action = menu.addAction("Paste Into")
-                paste_action.setEnabled(QApplication.clipboard().mimeData().hasUrls())
-                paste_action.triggered.connect(lambda: self.paste_from_clipboard(file_path))
-
-            select_all_action = menu.addAction("Select All")
-            select_all_action.triggered.connect(view.selectAll)
-
-            menu.addSeparator()
-
-            delete_action = menu.addAction("Delete")
-            delete_action.triggered.connect(lambda: self.file_view.delete_items(target_paths))
-
-            menu.addSeparator()
-
-            properties_action = menu.addAction("Properties")
-            properties_action.triggered.connect(lambda: self.file_view.show_properties(file_path))
+            schema += [
+                {'text': 'Rename', 'target': lambda: self.file_view.rename_item(file_path)},
+                {'type': 'separator'},
+                {'text': 'Copy', 'target': lambda: self.file_view.copy_items(target_paths)},
+                {'text': 'Cut', 'target': lambda: self.file_view.cut_items(target_paths)},
+                {
+                    'text': 'Paste Into',
+                    'target': lambda: self.paste_from_clipboard(file_path),
+                    'enabled': can_paste,
+                    'visibility_predicate': file_path.is_dir(),
+                },
+                {'text': 'Select All', 'target': view.selectAll},
+                {'type': 'separator'},
+                {'text': 'Delete', 'target': lambda: self.file_view.delete_items(target_paths)},
+                {'type': 'separator'},
+                {'text': 'Properties', 'target': lambda: self.file_view.show_properties(file_path)},
+            ]
 
         else:
             # Background (empty area)
-            paste_action = menu.addAction("Paste")
-            paste_action.setEnabled(QApplication.clipboard().mimeData().hasUrls())
-            paste_action.triggered.connect(lambda: self.paste_from_clipboard(self.current_path))
-
-            menu.addSeparator()
-
-            new_folder_action = menu.addAction("New Folder")
-            new_folder_action.triggered.connect(self.nav_panel.create_new_folder)
-
-            refresh_action = menu.addAction("Refresh")
-            refresh_action.triggered.connect(self.file_view.refresh)
+            schema = [
+                {
+                    'text': 'Paste',
+                    'target': lambda: self.paste_from_clipboard(self.current_path),
+                    'enabled': can_paste,
+                },
+                {'type': 'separator'},
+                {'text': 'New File', 'target': lambda: self.nav_panel.create_new_item(False)},
+                {'text': 'New Folder', 'target': lambda: self.nav_panel.create_new_item(True)},
+                {'text': 'Refresh', 'target': self.file_view.refresh},
+            ]
 
         # Show at cursor position
-        global_pos = view.mapToGlobal(position)
-        menu.exec_(global_pos)
+        CustomMenu().show_popup_menu(
+            parent=view,
+            schema=schema,
+            position=view.mapToGlobal(position),
+            hide_disabled=False,
+        )
 
     class FilePreview(QWidget):
         """Tabbed container that loads studios based on file type."""
@@ -1035,7 +1068,10 @@ class FileTree(ConfigWidget):
                     return
 
             ext = os.path.splitext(filepath)[1].lower().lstrip('.')
-            studio_class = self.get_ext_studios().get(ext)
+            ext_studios = self.get_ext_studios()
+            studio_class = ext_studios.get(ext)
+            if not studio_class and is_text_file(filepath):
+                studio_class = ext_studios.get('txt')
             if not studio_class:
                 return
 
@@ -1099,7 +1135,7 @@ class FileTree(ConfigWidget):
             self.parent = parent
             self.layout = CVBoxLayout(self)
 
-            self.title = QLabel('Recent files')
+            self.title = QLabel(tr('Recent files'))
             self.title.setObjectName('fileTreeRecentTitle')
             self.layout.addWidget(self.title)
 
@@ -1146,7 +1182,7 @@ class FileTree(ConfigWidget):
                 return
 
             self.tree.clear()
-            self.title.setText('Recent files' if files else 'No recent files')
+            self.title.setText(tr('Recent files' if files else 'No recent files'))
             for mtime, path in files:
                 path = Path(path)
                 folder = path.parent.relative_to(root)
@@ -1248,36 +1284,38 @@ class FileTree(ConfigWidget):
             self.layout = CVBoxLayout(self)
 
             # Toolbar row
-            toolbar_row = CHBoxLayout()
-            toolbar_row.setContentsMargins(0, 0, 0, 0)
+            toolbar = QFrame()
+            toolbar.setProperty('class', 'tree-buttons-row')
+            toolbar_row = CHBoxLayout(toolbar)
 
-            self.back_btn = IconButton(
-                parent=self,
-                icon_path=":/resources/icon-arrow-left.png",
-                tooltip="Back"
-            )
-            self.forward_btn = IconButton(
-                parent=self,
-                icon_path=":/resources/icon-arrow-right.png",
-                tooltip="Forward"
-            )
-            self.up_btn = IconButton(
-                parent=self,
-                icon_path=":/resources/icon-arrow-up.png",
-                tooltip="Up"
-            )
-            self.back_btn.clicked.connect(self.parent.navigate_back)
-            self.forward_btn.clicked.connect(self.parent.navigate_forward)
-            self.up_btn.clicked.connect(self.parent.navigate_up)
-
-            self.new_folder_btn = IconButton(
-                parent=self,
-                icon_path=":/resources/icon-new-folder.png",
-                tooltip="New Folder"
-            )
-            self.new_folder_btn.clicked.connect(self.create_new_folder)
+            tree = self.parent
+            self.history_menu = CustomMenu(parent=self, schema=[{
+                'text': 'Back',
+                'icon_path': ':/resources/icon-arrow-left.png',
+                'enabled': lambda: tree.history_index > 0,
+                'target': tree.navigate_back,
+            }, {
+                'text': 'Forward',
+                'icon_path': ':/resources/icon-arrow-right.png',
+                'enabled': lambda: tree.history_index < len(tree.history) - 1,
+                'target': tree.navigate_forward,
+            }, {
+                'text': 'Up',
+                'icon_path': ':/resources/icon-arrow-up.png',
+                'enabled': lambda: len(Path(tree.current_path).parts) > 1,
+                'target': tree.navigate_up,
+            }])
+            self.history_menu.create_toolbar()
 
             self.options_menu = CustomMenu(parent=self, schema=[{
+                'text': 'New File',
+                'icon_path': ':/resources/icon-new.png',
+                'target': lambda: self.create_new_item(False),
+            }, {
+                'text': 'New Folder',
+                'icon_path': ':/resources/icon-new-folder.png',
+                'target': lambda: self.create_new_item(True),
+            }, {
                 'text': 'Options',
                 'icon_path': ':/resources/icon-dots.png',
                 'submenu': lambda: [{
@@ -1304,15 +1342,12 @@ class FileTree(ConfigWidget):
             }])
             self.options_menu.create_toolbar()
 
-            toolbar_row.addWidget(self.back_btn)
-            toolbar_row.addWidget(self.forward_btn)
-            toolbar_row.addWidget(self.up_btn)
+            toolbar_row.addWidget(self.history_menu)
             toolbar_row.addStretch()
             for extension in self.parent.extensions:
                 toolbar_row.addWidget(extension)
-            toolbar_row.addWidget(self.new_folder_btn)
             toolbar_row.addWidget(self.options_menu)
-            self.layout.addLayout(toolbar_row)
+            self.layout.addWidget(toolbar)
 
             # Search field
             self.search_field = QLineEdit()
@@ -1337,7 +1372,7 @@ class FileTree(ConfigWidget):
             self.dir_tree = QTreeView()
             self.dir_tree.setHeaderHidden(True)
             self.dir_tree.setUniformRowHeights(True)  # Performance optimization
-            self.dir_model = ColoredFileSystemModel(self.parent.item_color)
+            self.dir_model = ColoredFileSystemModel(self.parent.item_color, self.parent.drop_urls)
             if self.parent.media_thumbnails:
                 self.icon_provider = ThumbnailIconProvider()
                 self.dir_model.setIconProvider(self.icon_provider)
@@ -1356,6 +1391,8 @@ class FileTree(ConfigWidget):
             self.dir_tree.setContextMenuPolicy(Qt.CustomContextMenu)
             self.dir_tree.customContextMenuRequested.connect(self.show_context_menu)
             self.dir_tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
+            self.dir_tree.setDragDropMode(QAbstractItemView.DragDrop)
+            self.dir_tree.setDefaultDropAction(Qt.MoveAction)
 
             # Keyboard shortcuts for copy / cut / paste
             copy_shortcut = QShortcut(QKeySequence.Copy, self.dir_tree, context=Qt.WidgetShortcut)
@@ -1375,7 +1412,7 @@ class FileTree(ConfigWidget):
                 self.on_tree_current_changed)
 
             # Add splitter between bookmarks and directory tree
-            from PySide6.QtWidgets import QSplitter, QWidget, QVBoxLayout
+            from PySide6.QtWidgets import QSplitter, QWidget
 
             self.splitter = QSplitter(Qt.Vertical)
 
@@ -1507,20 +1544,22 @@ class FileTree(ConfigWidget):
 
             self.parent.navigate_to(self.parent.current_path, add_to_history=False)
 
-        def create_new_folder(self):
-            """Create a new folder in the current directory."""
-            name, ok = get_text(
-                self, "New Folder", "Enter folder name:"
-            )
-            if ok and name.strip():
-                folder_path = self.parent.current_path / name.strip()
-                try:
-                    folder_path.mkdir(exist_ok=False)
-                    self.parent.file_view.load_directory(self.parent.current_path)
-                except FileExistsError:
-                    display_message(f"Folder '{name}' already exists", "Error")
-                except Exception as e:
-                    display_message(f"Error creating folder: {str(e)}", "Error")
+        def create_new_item(self, is_dir: bool):
+            """Create a new folder or empty file in the current directory."""
+            kind = 'Folder' if is_dir else 'File'
+            name, ok = get_text(self, f"New {kind}", f"Enter {kind.lower()} name:")
+            name = name.strip()
+            if not (ok and name):
+                return
+            path = self.parent.current_path / name
+            try:
+                path.mkdir() if is_dir else path.touch(exist_ok=False)
+            except FileExistsError:
+                return display_message(f"{kind} '{name}' already exists", "Error")
+            except Exception as e:
+                return display_message(f"Error creating {kind.lower()}: {e}", "Error")
+            self.parent.file_view.load_directory(self.parent.current_path, force=True)
+            self.parent.file_view.select_item(name)
 
         def clear_views(self):
             """Clear and reset the navigation panel views."""
@@ -1598,6 +1637,7 @@ class FileTree(ConfigWidget):
             )
             self.file_model.show_hidden = self.parent.show_hidden
             self.file_model.color_for = self.parent.item_color
+            self.file_model.drop_handler = self.parent.drop_urls
 
             self.watcher = QFileSystemWatcher(self)
             self._watch_timer = QTimer(self)
@@ -1640,6 +1680,7 @@ class FileTree(ConfigWidget):
             # Configure grid view
             self.grid_view.setModel(self.file_model)
             self.grid_view.setViewMode(QListView.IconMode)
+            self.grid_view.setMovement(QListView.Static)
             self.grid_view.setResizeMode(QListView.Adjust)
             self.grid_view.setUniformItemSizes(True)
             self.grid_view.setLayoutMode(QListView.Batched)
@@ -1855,8 +1896,12 @@ class FileTree(ConfigWidget):
 
             if ok and new_name.strip() and new_name != old_name:
                 new_path = file_path.parent / new_name.strip()
+                if new_path.exists():
+                    display_message(f"'{new_path.name}' already exists", "Error")
+                    return
                 try:
                     file_path.rename(new_path)
+                    module_mirror.trust(new_path)
                     self.refresh()
                 except Exception as e:
                     display_message(f"Error renaming: {str(e)}", "Error")

@@ -1,4 +1,4 @@
-from PySide6.QtCore import QPoint, QRect, QSize
+from PySide6.QtCore import QRect, QSize
 from PySide6.QtGui import Qt
 from PySide6.QtWidgets import QHBoxLayout, QLayout, QVBoxLayout
 
@@ -19,11 +19,13 @@ class CHBoxLayout(QHBoxLayout):
 
 class FlowLayout(QLayout):
     """Lays items out left to right, wrapping onto a new row when the
-    next one doesn't fit."""
-    def __init__(self, parent=None):
+    next one doesn't fit. With `justify`, each row's spare width is
+    shared between its items."""
+    def __init__(self, parent=None, justify=False):
         super().__init__(parent)
         self.setContentsMargins(0, 0, 0, 0)
         self.setSpacing(0)
+        self.justify = justify
         self.items = []
 
     def addItem(self, item):
@@ -66,16 +68,26 @@ class FlowLayout(QLayout):
 
     def arrange(self, rect, move):
         """Place the items within rect, returning the height they take."""
-        x, y, row_height = rect.x(), rect.y(), 0
+        x, y, row_height, row = rect.x(), rect.y(), 0, []
         for item in self.items:
             if item.isEmpty():
                 continue
             hint = item.sizeHint()
-            if x > rect.x() and x + hint.width() > rect.right() + 1:
+            if row and x + hint.width() > rect.right() + 1:
+                if move:
+                    self.place_row(row, rect, y, x - self.spacing())
                 x, y = rect.x(), y + row_height + self.spacing()
-                row_height = 0
-            if move:
-                item.setGeometry(QRect(QPoint(x, y), hint))
+                row_height, row = 0, []
+            row.append((item, hint))
             x += hint.width() + self.spacing()
             row_height = max(row_height, hint.height())
+        if move and row:
+            self.place_row(row, rect, y, x - self.spacing())
         return y + row_height - rect.y()
+
+    def place_row(self, row, rect, y, row_end):
+        extra = max(0, rect.right() + 1 - row_end) // len(row) if self.justify else 0
+        x = rect.x()
+        for item, hint in row:
+            item.setGeometry(QRect(x, y, hint.width() + extra, hint.height()))
+            x += hint.width() + extra + self.spacing()

@@ -44,7 +44,7 @@
     "Effort": "思考强度",
     "Max budget": "最高预算",
     "Stop the turn once it costs this many USD.": "当本轮花费达到此美元金额时停止。",
-    "Force subscription login": "强制使用订阅登录",
+    "Use subscription login": "强制使用订阅登录",
     "Ignore API keys and bill your own Claude subscription login instead.": "忽略 API 密钥，改为计费到你自己的 Claude 订阅。",
     "Verbatim prompts": "原样提示词",
     "Send prompts as written: no @path file expansion or slash commands.": "按原样发送提示词：不展开 @路径 文件，也不执行斜杠命令。",

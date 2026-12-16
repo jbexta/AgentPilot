@@ -1,0 +1,21 @@
+uuid: 3aebd763-d853-4640-8d1d-7fe66769f4d3
+name: Workflow only
+config:
+  environment_type: safe_integrated
+  docker.ports.data: []
+  docker.volumes.data: []
+  docker.env_vars.data: []
+  safe.imports:
+  - math
+  - json
+  - re
+  - datetime
+  - statistics
+  - collections
+  - random
+  safe.methods:
+  - workflow.params
+  - workflow.context_id
+  - workflow.chat_name
+  - workflow.count_members
+  - workflow.save_message

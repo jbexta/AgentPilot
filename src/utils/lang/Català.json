@@ -44,7 +44,7 @@
     "Effort": "Esforç",
     "Max budget": "Pressupost màxim",
     "Stop the turn once it costs this many USD.": "Atura el torn quan costi aquesta quantitat d'USD.",
-    "Force subscription login": "Força l'inici de sessió amb subscripció",
+    "Use subscription login": "Força l'inici de sessió amb subscripció",
     "Ignore API keys and bill your own Claude subscription login instead.": "Ignora les claus d'API i factura la vostra pròpia subscripció de Claude.",
     "Verbatim prompts": "Prompts literals",
     "Send prompts as written: no @path file expansion or slash commands.": "Envia els prompts tal com estan escrits: sense expansió de fitxers @camí ni ordres de barra.",

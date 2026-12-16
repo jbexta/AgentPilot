@@ -8,7 +8,6 @@ import aiohttp
 
 from utils.reset import reset_table
 from utils import sql
-from utils.helpers import convert_model_json_to_obj
 from plugins.workflows.managers.providers import Provider
 
 VERIFY_HELP = (
@@ -30,6 +29,7 @@ class SeedanceProvider(Provider):
     code, completes facial verification, and authorizes the account — which
     yields an asset ID the API consumes as ``asset://<asset_id>``.
     """
+    API_NAME = 'seedance'
     BASE_URL = 'https://ark.ap-southeast.bytepluses.com/api/v3'
 
     # Ark task statuses -> normalized provider statuses
@@ -43,25 +43,6 @@ class SeedanceProvider(Provider):
 
     # Params sent at the top level of the task body, not as content items
     CONTROL_PARAMS = ('resolution', 'ratio', 'duration', 'generate_audio', 'watermark')
-
-    def __init__(self, parent):
-        super().__init__(parent=parent)
-
-    def _get_api_key(self):
-        """Retrieve and resolve the Seedance (Ark) API key from DB."""
-        api_key = sql.get_scalar(
-            "SELECT api_key FROM apis "
-            "WHERE LOWER(name) = 'seedance'"
-        )
-        if api_key and api_key.startswith('$'):
-            api_key = os.environ.get(api_key[1:], '')
-        return api_key
-
-    def _headers(self, api_key):
-        return {
-            'Authorization': f'Bearer {api_key}',
-            'Content-Type': 'application/json',
-        }
 
     def _resolve_media(self, value):
         """Resolve a param value to a URL / data URI / asset URI, or None.
@@ -105,23 +86,10 @@ class SeedanceProvider(Provider):
         generator
             Yields JSON string with request_id.
         """
-        from gui import system
-        model_obj = convert_model_json_to_obj(model_obj)
-        model_s_params = system.manager.models.get_model(model_obj)
-        model_obj['model_params'] = {
-            **model_obj.get('model_params', {}),
-            **model_s_params,
-        }
-        model_name = model_obj['_model_name']
-
-        api_key = model_obj['model_params'].get('api_key') or self._get_api_key()
+        model_name, api_key, params = self._prepare_model(model_obj)
+        api_key = api_key or self._get_api_key()
         if not api_key or api_key == 'NA':
             raise ValueError("Seedance API key not set (ARK_API_KEY)")
-
-        params = {
-            k: v for k, v in model_obj.get('model_params', {}).items()
-            if k not in ('api_key', 'api_base')
-        }
 
         content = []
         prompt = params.pop('prompt', '')
@@ -191,17 +159,7 @@ class SeedanceProvider(Provider):
                         f"Seedance API error "
                         f"({response.status}): {err}")
 
-        task_id = data['id']
-
-        def request_id_generator():
-            yield json.dumps({
-                'request_id': task_id,
-                'model_name': model_name,
-                'provider': 'seedance',
-                'status': 'queued',
-            })
-
-        return request_id_generator()
+        return self._queued('seedance', data['id'], model_name)
 
     async def _get_task(self, request_id):
         api_key = self._get_api_key()

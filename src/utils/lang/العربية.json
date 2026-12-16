@@ -44,7 +44,7 @@
     "Effort": "الجهد",
     "Max budget": "الحد الأقصى للميزانية",
     "Stop the turn once it costs this many USD.": "أوقف الدور عندما تبلغ تكلفته هذا المبلغ بالدولار الأمريكي.",
-    "Force subscription login": "فرض تسجيل الدخول بالاشتراك",
+    "Use subscription login": "فرض تسجيل الدخول بالاشتراك",
     "Ignore API keys and bill your own Claude subscription login instead.": "تجاهل مفاتيح API واحتسب التكلفة على اشتراكك الخاص في Claude بدلًا من ذلك.",
     "Verbatim prompts": "مطالبات حرفية",
     "Send prompts as written: no @path file expansion or slash commands.": "أرسل المطالبات كما كُتبت: دون توسيع ملفات @path أو أوامر الشرطة المائلة.",

@@ -1,21 +1,35 @@
+import contextlib
+import functools
 import json
 import os
 import sqlite3
 import sys
 
 from PySide6.QtWidgets import *
-from PySide6.QtGui import Qt, QCursor
+from PySide6.QtGui import Qt
 from typing_extensions import override
 
+from utils import module_cipher
 from utils.filesystem import get_all_baked_items
 from utils.helpers import display_message_box, convert_to_safe_case, display_message, get_text
 from plugins.workflows.utils.workflows import merge_config_into_workflow_config
-from utils.helpers import BaseManager, set_module_type, llm_tool, format_llm_tools
+from utils.helpers import BaseManager, set_module_type, llm_tool, format_llm_tools, get_llm_tools
 
 from gui import system
 from gui.gui_utils.helpers import Attention, save_table_config, bake_table_item
 from gui.gui_utils.custom_menu import CustomMenu
 from gui.widgets.config_tree import ConfigTree
+
+
+def manager_tool(attr):
+    """A tree tool calling the `BaseManager` tool `attr` on the tree's manager."""
+    @functools.wraps(getattr(BaseManager, attr))
+    def tool(self, *args, **kwargs):
+        if not self.manager.llm_crud:
+            raise ValueError('Items of this tree are not available to agents')
+        return getattr(self.manager, attr)(*args, **kwargs)
+    tool.__qualname__ = f'ConfigDBTree.{attr}'
+    return tool
 
 
 @set_module_type('Widgets')
@@ -111,7 +125,8 @@ class ConfigDBTree(ConfigTree):
         super().__init__(parent=parent, **kwargs)
         self.default_schema = self.schema.copy()
         # self.kind_folders = kwargs.get('kind_folders', None)
-        self.manager = kwargs.get('manager', None)
+        manager = kwargs.get('manager', None)
+        self._manager_name = manager if isinstance(manager, str) else None
         self.table_name = kwargs.get('table_name', None)
         # self.load_columns = kwargs.get('load_columns', [])
         self.kind = kwargs.get('kind', None)
@@ -138,10 +153,9 @@ class ConfigDBTree(ConfigTree):
         # # # self.db_config_field = kwargs.get('db_config_field', 'config')
         # # # self.config_buttons = kwargs.get('config_buttons', None)
         # # # self.user_editable = True
-        if self.manager and isinstance(self.manager, str):  # todo clean
-            self.manager = getattr(system.manager, self.manager)
+        if self._manager_name:  # todo clean
             if self.manager is None:
-                raise ValueError(f"Manager {self.manager} not found")
+                raise ValueError(f"Manager {self._manager_name} not found")
 
             self.table_name = self.table_name or getattr(self.manager, 'table_name')
             self.kind = self.kind or getattr(self.manager, 'default_fields', {}).get('kind', None)
@@ -152,9 +166,11 @@ class ConfigDBTree(ConfigTree):
             self.add_item_options = self.add_item_options or getattr(self.manager, 'add_item_options', None)
             self.del_item_options = self.del_item_options or getattr(self.manager, 'del_item_options', None)
             # self.query = getattr(self.manager, 'query', self.query)  # .get('query', self.query)
+            if self.show_tree_buttons:
+                self.tree_buttons.reload_predicates()
         else:
             # create a manager automatically
-            self.manager = BaseManager(
+            self._manager = BaseManager(
                 system.manager,
                 db_connector=self.db_connector,
                 # connector_kwargs=self.connector_kwargs,
@@ -163,22 +179,23 @@ class ConfigDBTree(ConfigTree):
                 query_params=self.query_params,
                 # load_columns=self.load_columns,
                 folder_key=self.folder_key,
-                kind=self.kind,
+                default_fields={'kind': self.kind} if self.kind else {},
                 add_item_options=self.add_item_options,
                 del_item_options=self.del_item_options,
                 store_data=False,
             )
         self._editing_manager = False
         self.manager.signals.changed.connect(self.on_manager_changed)
+        self.manager.signals.item_updated.connect(self.on_manager_item_updated)
 
         self.init_select = kwargs.get('init_select', True)
+        self.restore_select_id = None
         self.items_pinnable = kwargs.get('items_pinnable', True)
         self.items_bakeable = kwargs.get('items_bakeable', True)
 
         self.notify_unread = kwargs.get('notify_unread', False)
         if self.notify_unread:
-            from plugins.workflows.utils.runs import get_run_manager
-            get_run_manager().changed.connect(self.refresh_notify_badges)
+            system.manager.runs.signals.changed.connect(self.refresh_notify_badges)
 
         self.schema_overrides = {}
         # define_table(self.table_name)
@@ -200,8 +217,7 @@ class ConfigDBTree(ConfigTree):
     def refresh_notify_badges(self):
         """Mark the rows of running chats and paint each row's attention dot,
         then bubble the tree's attention up."""
-        from plugins.workflows.utils.runs import get_run_manager
-        runs = get_run_manager()
+        runs = system.manager.runs
         attention = runs.attention()
         context_ids = attention.keys() | runs.runs.keys()
         pairs = [
@@ -235,10 +251,22 @@ class ConfigDBTree(ConfigTree):
             self.config_widget.header_widget.widgets[0].schema[0]['default'] = default_item_icon
             self.config_widget.header_widget.build_schema()
 
+    @property
+    def manager(self):
+        """A named manager is looked up each time, so a manager rebuilt by
+        a reload is picked up."""
+        if self._manager_name:
+            return getattr(system.manager, self._manager_name)
+        return self._manager
+
     def on_manager_changed(self):
         if self._editing_manager or not self.isVisible():
             return
         self.load(silent_select_id=self.get_selected_item_id())
+
+    def on_manager_item_updated(self, item_id):
+        if self.isVisible() and str(item_id) == str(self.get_selected_item_id()):
+            self.on_item_selected()
 
     @override
     def load(self, select_id=None, select_folder_id=None, silent_select_id=None, append=False):  # todo clean selects
@@ -294,6 +322,9 @@ class ConfigDBTree(ConfigTree):
         
         if hasattr(self, 'extra_data'):
             data.extend(self.extra_data())
+
+        if select_id is None:
+            select_id, self.restore_select_id = self.restore_select_id, None
 
         self.tree.load(
             data=list(data),  # tree.load consumes the list
@@ -375,18 +406,6 @@ class ConfigDBTree(ConfigTree):
         # # config = self.get_config()
         item_id = self.tree.get_selected_item_id()
         config = self.config_widget.get_config()
-        name = config.get('name')
-        if name is None:
-            name = self.db_connector.get_scalar(
-                f"SELECT name FROM `{self.table_name}` WHERE id = ?", (item_id,)
-            )
-
-        old_name = self.db_connector.get_scalar(f"SELECT name FROM {self.table_name} WHERE id = ?", (item_id,))
-        # is_baked = is_baked == 1
-        is_baked = False
-        baked_in_table = self.db_connector.get_scalar(f"SELECT COUNT(*) FROM pragma_table_info('{self.table_name}') WHERE `name` = 'baked'") > 0
-        if baked_in_table:
-            is_baked = self.db_connector.get_scalar(f"SELECT baked FROM {self.table_name} WHERE id = ?", (item_id,)) == 1
 
         if hasattr(self, 'update_name'):
             self.update_name()
@@ -398,16 +417,6 @@ class ConfigDBTree(ConfigTree):
             value=json.dumps(config),
         )
 
-        auto_bake = system.manager.config.get('system.auto_bake', False)
-        if auto_bake and is_baked:
-            self.bake_item(force=True)
-
-        if is_baked and old_name != name:  # todo dedupe
-            from gui.pages.modules import get_module_abs_path
-            old_file_path = get_module_abs_path(item_id, module_name=old_name)
-            if old_file_path:
-                os.remove(old_file_path)
-        
         if hasattr(self, 'after_save_config'):  # todo clean
             self.after_save_config(config=config)
 
@@ -446,12 +455,13 @@ class ConfigDBTree(ConfigTree):
 
             self.config_widget.maybe_rebuild_schema(self.schema_overrides, item_id)
 
-            json_config = self.db_connector.get_scalar(f"""
-                SELECT
-                    `config`
-                FROM `{self.table_name}`
-                WHERE id = ?
-            """, (item_id,), load_json=True)
+            json_config = module_cipher.load_row_config(
+                self.table_name, item_id, self.db_connector.get_scalar(f"""
+                    SELECT
+                        `config`
+                    FROM `{self.table_name}`
+                    WHERE id = ?
+                """, (item_id,)))
 
             # try:
             #     json_metadata = json.loads(sql.get_scalar(f"""
@@ -574,12 +584,19 @@ class ConfigDBTree(ConfigTree):
             it += 1
         raise ValueError(f"{'Folder' if is_folder else 'Item'} {row_id} is not in the tree")
 
+    # The manager's CRUD tools, for trees whose manager isn't loaded in the system
+    crud_list, crud_get, crud_add, crud_update, crud_delete = (
+        manager_tool(attr) for attr in ('list_items', 'get_item', 'add_item', 'update_item', 'delete_item'))
+
     def agent_tools(self, refs):
         manager_tools = [
             tool for tool in system.manager.tools.get_manager_tools()
             if getattr(system.manager, tool['manager']) is self.manager
         ]
-        parts = [super().agent_tools(refs), format_llm_tools(self.manager, refs, manager_tools)]
+        own_tools = get_llm_tools(type(self))
+        if manager_tools or not self.manager.llm_crud:
+            own_tools = [tool for tool in own_tools if not tool['attr'].startswith('crud_')]
+        parts = [format_llm_tools(self, refs, own_tools), format_llm_tools(self.manager, refs, manager_tools)]
         return '\n'.join(p for p in parts if p)
 
     def agent_item_suffix(self, item):
@@ -594,6 +611,8 @@ class ConfigDBTree(ConfigTree):
         return self.tree.get_selected_folder_id()
 
     def on_cell_edited(self, item):
+        if item.data(0, Qt.UserRole) == 'kind_folder':
+            return
         item_id = int(item.text(1))
         col_indx = self.tree.currentColumn()
         field_schema = self.schema[col_indx]
@@ -610,17 +629,6 @@ class ConfigDBTree(ConfigTree):
             new_value = item.text(col_indx)
             if not col_key:
                 return
-
-            try:
-                is_locked = self.db_connector.get_scalar(f"SELECT locked FROM {self.table_name} WHERE id = ?", (item_id,)) == 1
-                if is_locked:
-                    display_message(
-                        message='Item is locked',
-                        icon=QMessageBox.Information,
-                    )
-                    return
-            except Exception:
-                pass  # locked column doesn't exist  todo
 
             try:
                 self.db_connector.execute(f"""
@@ -664,7 +672,7 @@ class ConfigDBTree(ConfigTree):
         if self.table_name == 'models':  # todo automatic relations
             api_id = find_ancestor_tree_item_id(self.parent)
             kwargs['api_id'] = api_id
-        kind = self.filter_widget.get_kind() if hasattr(self, 'filter_widget') else self.kind
+        kind = values.pop('kind', None) or (self.filter_widget.get_kind() if hasattr(self, 'filter_widget') else self.kind)
         if callable(kind):
             kind = kind()
         if kind:
@@ -678,11 +686,8 @@ class ConfigDBTree(ConfigTree):
         #     workspace_id = find_ancestor_tree_item_id(self)  #  self.parent.parent.parent.get_selected_item_id()
         #     kwargs['workspace_id'] = workspace_id
 
-        self._editing_manager = True
-        try:
-            self.manager.add(**values, **kwargs)
-        finally:
-            self._editing_manager = False
+        with self.editing_manager() as manager:
+            manager.add(**values, **kwargs)
         last_insert_id = self.db_connector.get_scalar("SELECT seq FROM sqlite_sequence WHERE name=?", (self.table_name,))
         self.load(select_id=last_insert_id)
 
@@ -693,14 +698,6 @@ class ConfigDBTree(ConfigTree):
         tag = item.data(0, Qt.UserRole)
         if tag == 'folder':
             folder_id = int(item.text(1))
-            is_locked = self.db_connector.get_scalar(f"""SELECT locked FROM folders WHERE id = ?""", (folder_id,)) or False
-            if is_locked == 1:
-                display_message(
-                    message='Folder is locked',
-                    icon=QMessageBox.Information,
-                )
-                return
-
             retval = display_message_box(
                 icon=QMessageBox.Warning,
                 title="Delete folder",
@@ -716,16 +713,6 @@ class ConfigDBTree(ConfigTree):
             item_id = self.get_selected_item_id()
             if not item_id:
                 return
-
-            locked_col_cnt = self.db_connector.get_scalar(f"SELECT COUNT(*) FROM pragma_table_info('{self.table_name}') WHERE `name` = 'locked'")
-            if locked_col_cnt != 0:
-                is_locked = self.db_connector.get_scalar(f"SELECT locked FROM {self.table_name} WHERE id = ?", (item_id,)) == 1
-                if is_locked:
-                    display_message(
-                        message='Item is locked',
-                        icon=QMessageBox.Information,
-                    )
-                    return
 
             del_opts = self.del_item_options
             if not del_opts:
@@ -751,6 +738,8 @@ class ConfigDBTree(ConfigTree):
                 has_children = self.db_connector.get_scalar(f"SELECT COUNT(*) FROM {self.table_name} WHERE parent_id = ?", (item_id,)) > 0
                 if has_children:
                     dlg_prompt += '\nThis item has children, they will be moved to the parent folder.'
+            if self.is_tree_item_baked(item_id):
+                dlg_prompt += '\nThis item is baked, so its file is kept and it comes back after a reset. Unbake it first to remove the file.'
 
             retval = display_message_box(
                 icon=QMessageBox.Warning,
@@ -765,82 +754,29 @@ class ConfigDBTree(ConfigTree):
             self.remove_item(item_id)
 
     def remove_item(self, item_id: int):
-        locked_col_cnt = self.db_connector.get_scalar(f"SELECT COUNT(*) FROM pragma_table_info('{self.table_name}') WHERE `name` = 'locked'")
-        if locked_col_cnt != 0 and self.db_connector.get_scalar(f"SELECT locked FROM {self.table_name} WHERE id = ?", (item_id,)) == 1:
-            raise ValueError('Item is locked')
-
-        self._editing_manager = True
-        try:
-            self.manager.delete(item_id)
-        finally:
-            self._editing_manager = False
+        with self.editing_manager() as manager:
+            manager.delete(item_id)
         self.load()
 
     def rename_item(self):
         item = self.tree.currentItem()
         if not item:
             return
-        tag = item.data(0, Qt.UserRole)
-        if tag == 'folder':
-            folder_id = int(item.text(1))
-            is_locked = self.db_connector.get_scalar(f"""SELECT locked FROM folders WHERE id = ?""", (folder_id,)) or False
-            if is_locked == 1:
-                display_message(
-                    message='Folder is locked',
-                    icon=QMessageBox.Information,
-                )
-                return
-
-            current_name = item.text(0)
-            dlg_title, dlg_prompt = ('Rename folder', 'Enter a new name for the folder')
-            text, ok = get_text(self, dlg_title, dlg_prompt, text=current_name)
+        noun = 'folder' if item.data(0, Qt.UserRole) == 'folder' else 'item'
+        row_id = int(item.text(1)) if noun == 'folder' else self.get_selected_item_id()
+        rename = self.set_folder_name if noun == 'folder' else self.set_item_name
+        text = item.text(0)
+        while row_id:
+            text, ok = get_text(self, f'Rename {noun}', f'Enter a new name for the {noun}', text=text)
             if not ok:
                 return
-
             try:
-                self.set_folder_name(folder_id, text)
-            except sqlite3.IntegrityError as e:
-                display_message(
-                    message=f"Error renaming folder, name already exists",
-                    icon=QMessageBox.Warning,
-                )
+                rename(row_id, text)
                 return
-
-        else:
-            item_id = self.get_selected_item_id()
-            try:
-                is_locked = self.db_connector.get_scalar(f"SELECT locked FROM {self.table_name} WHERE id = ?", (item_id,)) or False
-                if is_locked == 1:
-                    display_message(
-                        message='Item is locked',
-                        icon=QMessageBox.Information,
-                    )
-                    return
-            except sqlite3.OperationalError:
-                pass
-
-            current_name = item.text(0)
-            dlg_title, dlg_prompt = ('Rename item', 'Enter a new name for the item')
-            text, ok = get_text(self, dlg_title, dlg_prompt, text=current_name)
-            if not ok:
-                return
-
-            item_id = self.get_selected_item_id()
-            if not item_id:
-                return
-            try:
-                self.set_item_name(item_id, text)
-
-                # if is_baked and old_name != text and hasattr(self, 'get_module_file_path'):  # todo dedupe
-                #     old_file_path = self.get_module_file_path(item_id, module_name=old_name)
-                #     os.remove(old_file_path)
-
-            except sqlite3.IntegrityError as e:
-                display_message(
-                    message=f"Error renaming item, name already exists",
-                    icon=QMessageBox.Warning,
-                )
-                return
+            except sqlite3.IntegrityError:
+                display_message(message=f'A {noun} with that name already exists', icon=QMessageBox.Warning)
+            except (ValueError, OSError) as e:
+                display_message(message=str(e), icon=QMessageBox.Warning)
 
     @llm_tool(
         name='rename_item',
@@ -851,21 +787,8 @@ class ConfigDBTree(ConfigTree):
         },
     )
     def set_item_name(self, item_id: int, name: str):
-        try:
-            is_locked = self.db_connector.get_scalar(f"SELECT locked FROM {self.table_name} WHERE id = ?", (item_id,)) == 1
-        except sqlite3.OperationalError:
-            is_locked = False
-        if is_locked:
-            raise ValueError('Item is locked')
-
-        self.db_connector.execute(f"UPDATE `{self.table_name}` SET `name` = ? WHERE id = ?", (name, item_id,))
-        if self.table_name in ['agents', 'blocks', 'tools', 'entities']:  # todo
-            self.db_connector.execute(f"UPDATE `{self.table_name}` SET `config` = json_set(config, '$.name', ?) WHERE id = ?", (name, item_id,))
-
-        auto_bake = system.manager.config.get('system.auto_bake', False)
-        if auto_bake and self.is_tree_item_baked(item_id):
-            self.bake_item(force=True, item_id=item_id)
-
+        with self.editing_manager() as manager:
+            manager.rename(item_id, name)
         self.load()
         if self.get_selected_item_id() == item_id:
             self.on_item_selected()
@@ -881,17 +804,24 @@ class ConfigDBTree(ConfigTree):
     )
     def move_item(self, item_id: int, folder_id: int = None, parent_item: int = None, kind: str = None):
         if kind is not None:
-            self.tree.move_to_kind_group('item', item_id, kind)
+            folder_id = parent_item = None
         elif parent_item is not None:
             if not self.support_item_nesting:
                 raise ValueError('This tree does not support nesting items')
-            self.tree.update_item_parent(item_id, parent_item)
-        else:
-            self.tree.update_item_folder(item_id, folder_id)
+            folder_id = None
+        if kind is None and getattr(self, 'kind_folder_key', None) is not None:
+            # adopt the kind group of the new parent item or folder ('' at the root)
+            if parent_item is not None:
+                kind = self.db_connector.get_scalar(f"SELECT kind FROM `{self.table_name}` WHERE id = ?", (parent_item,))
+            elif folder_id:
+                folder_item = self.tree.folder_items_mapping.get(int(folder_id))
+                kind = folder_item.data(1, Qt.UserRole) if folder_item else None
+            kind = kind or ''
 
-        auto_bake = system.manager.config.get('system.auto_bake', False)
-        if auto_bake and self.is_tree_item_baked(item_id):
-            self.bake_item(force=True, item_id=item_id)
+        with self.editing_manager() as manager:
+            manager.move(item_id, folder_id=folder_id, parent_id=parent_item, kind=kind)
+        self.on_edited()
+        self.load()
 
     def pin_item(self):
         is_pinned = self.is_tree_item_pinned()
@@ -982,12 +912,37 @@ class ConfigDBTree(ConfigTree):
         },
     )
     def move_folder(self, folder_id: int, parent_folder: int = None, kind: str = None):
-        if self.db_connector.get_scalar("SELECT locked FROM folders WHERE id = ?", (folder_id,)) == 1:
-            raise ValueError('Folder is locked')
+        item_ids = self.manager.folder_item_ids(folder_id)
         if kind is not None:
-            self.tree.move_to_kind_group('folder', folder_id, kind)
-        else:
-            self.tree.update_folder_parent(folder_id, parent_folder)
+            self.db_connector.execute("""
+                WITH RECURSIVE sub(id) AS (
+                    SELECT ? UNION ALL
+                    SELECT f.id FROM folders f JOIN sub ON f.parent_id = sub.id
+                )
+                UPDATE folders SET type = ? WHERE id IN (SELECT id FROM sub)
+            """, (folder_id, self.kind_folder_key(kind)))
+            for item_id in item_ids:
+                self.manager.set_kind(item_id, kind)
+            parent_folder = None
+        self.db_connector.execute("UPDATE folders SET parent_id = ? WHERE id = ?", (parent_folder, folder_id))
+        self.folder_changed(item_ids)
+
+    def folder_changed(self, item_ids):
+        """Re-bake the items of a renamed, moved or deleted folder, whose
+        baked files keep their folder path."""
+        with self.editing_manager() as manager:
+            manager.after_write(*item_ids)
+        self.on_edited()
+        self.load()
+
+    @contextlib.contextmanager
+    def editing_manager(self):
+        """The manager, whose change signals don't reload this tree meanwhile."""
+        self._editing_manager = True
+        try:
+            yield self.manager
+        finally:
+            self._editing_manager = False
 
     @llm_tool(
         name='select_folder',
@@ -1006,10 +961,8 @@ class ConfigDBTree(ConfigTree):
         },
     )
     def set_folder_name(self, folder_id: int, name: str):
-        if self.db_connector.get_scalar("SELECT locked FROM folders WHERE id = ?", (folder_id,)) == 1:
-            raise ValueError('Folder is locked')
         self.db_connector.execute("UPDATE `folders` SET `name` = ? WHERE id = ?", (name, folder_id))
-        self.load()
+        self.folder_changed(self.manager.folder_item_ids(folder_id))
 
     @llm_tool(
         name='delete_folder',
@@ -1018,42 +971,12 @@ class ConfigDBTree(ConfigTree):
         confirm=True,
     )
     def remove_folder(self, folder_id: int):
-        if self.db_connector.get_scalar("SELECT locked FROM folders WHERE id = ?", (folder_id,)) == 1:
-            raise ValueError('Folder is locked')
-
+        item_ids = self.manager.folder_item_ids(folder_id)
         folder_parent_id = self.db_connector.get_scalar("SELECT parent_id FROM folders WHERE id = ?", (folder_id,))
         self.db_connector.execute(f"UPDATE `{self.table_name}` SET folder_id = ? WHERE folder_id = ?", (folder_parent_id, folder_id))
         self.db_connector.execute("UPDATE `folders` SET parent_id = ? WHERE parent_id = ?", (folder_parent_id, folder_id))
         self.db_connector.execute("DELETE FROM folders WHERE id = ?", (folder_id,))
-
-        self.on_edited()
-        self.load()
-
-    def get_folder_path_from_id(self, folder_id):
-        """
-        Get a path of folder names separated by '/' from a folder ID.
-        Returns the full hierarchical path from root to the specified folder.
-        """
-        if not folder_id:
-            return ""
-        
-        path_parts = []
-        current_id = folder_id
-        
-        while current_id:
-            folder_data = self.db_connector.get_scalar(
-                "SELECT name, parent_id FROM folders WHERE id = ?", 
-                (current_id,), 
-                return_type='tuple'
-            )
-            if not folder_data:
-                break
-                
-            name, parent_id = folder_data
-            path_parts.insert(0, name)  # Insert at beginning to build path from root
-            current_id = parent_id
-            
-        return '/'.join(path_parts)
+        self.folder_changed(item_ids)
 
     def duplicate_item(self):
         item = self.tree.currentItem()
@@ -1092,24 +1015,30 @@ class ConfigDBTree(ConfigTree):
                 return
 
             if self.table_name == 'entities':
-                self.db_connector.execute(f"""
+                new_id = self.db_connector.execute(f"""
                     INSERT INTO `entities` (`name`, `kind`, `config`)
                     VALUES (?, ?, ?)
                 """, (text, self.kind, config))
             else:
-                self.db_connector.execute(f"""
+                new_id = self.db_connector.execute(f"""
                     INSERT INTO `{self.table_name}` (`name`, `config`)
                     VALUES (?, ?)
                 """, (text, config,))
+            config = module_cipher.load_row_config(self.table_name, id, config)
+            if self.manager.name_in_config:
+                config['name'] = text
+            self.db_connector.execute(
+                f"UPDATE `{self.table_name}` SET `config` = ? WHERE id = ?",
+                (module_cipher.dump_row_config(self.table_name, new_id, config), new_id))
             self.on_edited()
             self.load()
 
     def show_context_menu(self):
         context_menu = self.Tree_Context_Menu(self)
-        menu = context_menu._create_menu_recursive(title='', schema=context_menu.schema, parent=self)
-        self.on_context_menu(menu)
-        menu.exec_(QCursor.pos())
-        menu.deleteLater()
+        context_menu.show_popup_menu(
+            parent=self,
+            schema=context_menu.schema + self.context_menu_items(),
+        )
         context_menu.deleteLater()
 
     class Tree_Context_Menu(CustomMenu):
@@ -1157,9 +1086,10 @@ class ConfigDBTree(ConfigTree):
                 {
                     'text': 'Bake',
                     'target': parent.bake_item,
-                    'visibility_predicate': lambda: is_bakeable() and not (
-                        parent.is_tree_item_baked() and system.manager.config.get('system.auto_bake', False)
-                    ),
+                    'visibility_predicate': lambda: is_bakeable() and not parent.is_tree_item_baked(),
+                    # 'visibility_predicate': lambda: is_bakeable() and not (
+                    #     parent.is_tree_item_baked() and system.manager.config.get('system.auto_bake', True)
+                    # ),
                 },
                 {
                     'text': 'Unbake',
@@ -1200,9 +1130,9 @@ class ConfigDBTree(ConfigTree):
 
         #         provider_action.triggered.connect(make_provider_setter(provider_name))
 
-    def on_context_menu(self, menu):
-        """Hook for subclasses to add items to the context menu."""
-        pass
+    def context_menu_items(self):
+        """Hook for subclasses to add schema items to the context menu."""
+        return []
 
     def unbake_item(self):
         item = self.tree.currentItem()

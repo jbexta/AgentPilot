@@ -1,0 +1,5 @@
+[plugin]
+name = "a2ui"
+version = "0.1.0"
+description = "Renders A2UI v1.0 surfaces, agent-generated UI, as native widgets in chat."
+requires = ["workflows"]

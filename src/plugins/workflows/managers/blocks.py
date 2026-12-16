@@ -1,10 +1,12 @@
-import asyncio
+import os
 import re
 from jinja2 import DebugUndefined, Environment, BaseLoader
 from PySide6.QtWidgets import QMessageBox
-from utils.helpers import BaseManager
+from utils.helpers import BaseManager, convert_to_safe_case
 from utils.helpers import display_message
-from plugins.workflows.utils.workflows import receive_workflow
+from utils.filesystem import get_application_path
+from plugins.projects.utils.deploy import ignored
+from plugins.workflows.utils.workflows import compute_workflow_async
 
 
 class BlockManager(BaseManager):
@@ -26,24 +28,15 @@ class BlockManager(BaseManager):
             undefined=DebugUndefined,
             enable_async=True
         )
+        self.jinja_env.globals['count'] = lambda text, pattern: len(re.findall(pattern, str(text)))
+        self.jinja_env.globals['git_ignored'] = lambda paths: ignored(
+            os.path.join(get_application_path(), 'src'), paths)
         pass
 
-    async def receive_block(self, name, params=None):
-        print('receive block', name)
+    async def compute_block_async(self, name, params=None):
         self.load()  # todo temp, find out why model_params getting reset
         name = name.replace('-', '_').replace(' ', '_')
-        wf_config = self[name]
-        async for key, chunk in receive_workflow(wf_config, kind='BLOCK', params=params, chat_title=name, main=self.system._main_gui):
-            yield key, chunk
-
-    async def compute_block_async(self, name, params=None):
-        response = ''
-        async for _, chunk in self.receive_block(name, params=params):
-            response += chunk
-        return response
-
-    def compute_block(self, name, params=None):
-        return asyncio.run(self.compute_block_async(name, params))
+        return await compute_workflow_async(self[name], kind='BLOCK', params=params, chat_title=name, main=self.system._main_gui)
 
     async def format_string(self, content, ref_workflow=None, additional_blocks=None, raise_errors=False):
         # Member outputs and Workflow params
@@ -53,12 +46,12 @@ class BlockManager(BaseManager):
             members = ref_workflow.members
             member_names = {m_id: member.config.get('name', 'Assistant') for m_id, member in members.items()}
             member_placeholders = {
-                m_id: member.config.get('group.output_placeholder', f'{member_names[m_id]}_{str(m_id)}') if member.config.get('_TYPE') != 'workflow' else member.config.get('config', {}).get('group.output_placeholder', f'{member_names[m_id]}_{str(m_id)}')
+                m_id: (member.config.get('group.output_placeholder') if member.config.get('_TYPE') != 'workflow' else member.config.get('options', {}).get('group.output_placeholder')) or f'{member_names[m_id]}_{str(m_id)}'
                 for m_id, member in members.items()}  # todo !
             member_last_outputs = {member.member_id: member.last_output for k, member in ref_workflow.members.items()
                                    if member.last_output != ''}
 
-            member_outputs = {member_placeholders[k].lower(): v for k, v in member_last_outputs.items() if v is not None}
+            member_outputs = {convert_to_safe_case(member_placeholders[k]).lower(): v for k, v in member_last_outputs.items() if v is not None}
             workflow_params = ref_workflow.params.copy()
 
         all_params = {**self.system.variables, **member_outputs, **workflow_params}
@@ -134,18 +127,9 @@ class BlockManager(BaseManager):
             def __await__(self):
                 return self._compute().__await__()
 
-        class ContentWrapper:
-            def __init__(self, content):
-                self.content = content
-
+        class ContentWrapper(str):
             def __call__(self, header_prefix=None):
-                return merge_headers(self.content, header_prefix)
-
-            def __str__(self):
-                return self.content
-            
-            def __repr__(self):
-                return self.content
+                return merge_headers(str(self), header_prefix)
 
         for block_name in self.keys():
             if block_name not in all_params:
@@ -185,7 +169,6 @@ class BlockManager(BaseManager):
                 + r'\(([^)]+)\)\s*\}\}'
             )
             def _replace_positional(m, bn=block_name):
-                full = m.group(0)
                 args_str = m.group(1)
                 new_args = _positional_to_kwargs(
                     re.match(r'\(([^)]+)\)', '(' + args_str + ')')

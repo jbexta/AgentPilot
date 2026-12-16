@@ -44,7 +44,7 @@
     "Effort": "Vaivannäkö",
     "Max budget": "Enimmäisbudjetti",
     "Stop the turn once it costs this many USD.": "Lopeta kierros, kun se maksaa näin monta USD:tä.",
-    "Force subscription login": "Pakota tilauskirjautuminen",
+    "Use subscription login": "Pakota tilauskirjautuminen",
     "Ignore API keys and bill your own Claude subscription login instead.": "Ohita API-avaimet ja laskuta sen sijaan omaa Claude-tilaustasi.",
     "Verbatim prompts": "Sanatarkat kehotteet",
     "Send prompts as written: no @path file expansion or slash commands.": "Lähetä kehotteet sellaisenaan: ei @polku-tiedostolaajennusta eikä vinoviivakomentoja.",

@@ -5,16 +5,15 @@ import os
 import pkgutil
 import sys
 import textwrap
-import time
 import types
+import uuid
 from typing import Dict
 
 from typing_extensions import override
 
-from utils import sql
+from utils import module_cipher, sql
 from utils.helpers import hash_config, set_module_type, get_metadata, get_module_type_folder_id, BaseManager
 
-TEST_HANG_DUMP_SECONDS = 300
 # import types
 
 
@@ -40,7 +39,8 @@ class ModuleManager(BaseManager):
             fetch_keys=('name', 'class',)
         )
         for name, controller_cls in all_controllers:
-            if name in self.type_controllers:
+            existing = self.type_controllers.get(name)
+            if existing and type(existing) is not ModulesController:
                 continue
             if controller_cls:
                 self.type_controllers[name] = controller_cls(self)
@@ -70,11 +70,6 @@ class ModuleManager(BaseManager):
         module_class = next((value for key, value in type_modules if key.lower() == module_name.lower()), default)
         return module_class
 
-    def get_module_object(self, module_type, module_name, default=None):
-        """Returns the module object of a function-based module (e.g. Utils),
-        which occupies the same registry slot as a class-based type's class."""
-        return self.get_module_class(module_type, module_name, default)
-
     @override
     def add(self, name, **kwargs):
         module_type = kwargs.pop('module_type', None)
@@ -101,26 +96,25 @@ class ModuleManager(BaseManager):
         extra_metadata = kwargs.pop('extra_metadata', None)
         if extra_metadata:
             metadata.update(extra_metadata)
-        kwargs['config'] = config
+        kwargs['uuid'] = str(uuid.uuid4())
+        kwargs['config'] = module_cipher.encrypt_config(config, kwargs['uuid'])
         kwargs['metadata'] = json.dumps(metadata)
         kwargs['folder_id'] = get_module_type_folder_id(module_type) if module_type else None
 
         super().add(name, **kwargs)
 
         # Materialise the module on disk so Claude Code / IDEs can see a
-        # real file. In source mode we auto-bake (real source-import
-        # path + __file__). In frozen mode we write to the mirror
-        # alongside the executable but keep ``baked=0`` because the
-        # bundled source isn't writable.
+        # real file. In source mode we bake it if auto-bake is on (real
+        # source-import path + __file__). In frozen mode we write to the
+        # mirror alongside the executable but keep ``baked=0`` because
+        # the bundled source isn't writable.
         if type_controller is None:
             return
         is_frozen = getattr(sys, 'frozen', False)
         if is_frozen:
             type_controller.write_mirror_file(name)
-        else:
-            auto_bake = self.system.config.get('system.auto_bake', False)
-            if auto_bake:
-                type_controller.bake_module(name)
+        else:  # elif self.system.config.get('system.auto_bake', True):
+            type_controller.bake_module(name)
 
     # def test_modules(self):
     #     for module_type in self.type_controllers:
@@ -192,61 +186,6 @@ class ModulesController(BaseManager):
         self.class_based = class_based
         self.inherit_from = inherit_from
 
-    def test_scaffold(self, main, module_name, module_cls):
-        """Per-module test hook. Override in subclasses; raise on failure."""
-        return None
-
-    def test_all(self, main, only=None):
-        """Run ``test_scaffold`` against every module of this type.
-
-        Controllers that don't override ``test_scaffold`` are skipped entirely
-        so we don't trigger noisy ``extract_module_class`` lookups for module
-        types we aren't testing yet.
-
-        ``only`` optionally restricts the run to the named modules (others are
-        skipped); ``None`` runs every module.
-        """
-        import faulthandler
-        import os
-        import sys
-        import traceback
-        if type(self).test_scaffold is ModulesController.test_scaffold:
-            return {}
-        results = {}
-        only_lower = {n.lower() for n in only} if only is not None else None
-        for name in self.get_modules(fetch_keys=('name',)):
-            if only_lower is not None and name.lower() not in only_lower:
-                continue
-            # Dumps every thread's stack if a test hangs.
-            faulthandler.dump_traceback_later(TEST_HANG_DUMP_SECONDS)
-            try:
-                cls = self.extract_module_object(name)
-                ret = self.test_scaffold(main, name, cls)
-                if ret == 'skip':
-                    results[name] = ('skip', None)
-                else:
-                    results[name] = ('pass', None)
-            except InterruptedError:  # user stopped the run
-                raise
-            except Exception as exc:
-                tb_str = traceback.format_exc()
-                exc_tb = sys.exc_info()[2]
-                frames = traceback.extract_tb(exc_tb)
-                last = frames[-1] if frames else None
-                ref = f"{os.path.basename(last.filename)}:{last.lineno}" if last else ""
-                msg_line = (str(exc).splitlines() or [""])[0]
-                summary = f"{type(exc).__name__}: {msg_line}"
-                if ref:
-                    summary = f"{summary} ({ref})"
-                results[name] = ('fail', {
-                    'type': type(exc).__name__,
-                    'summary': summary,
-                    'traceback': tb_str,
-                })
-            finally:
-                faulthandler.cancel_dump_traceback_later()
-        return results
-
     def load(self):
         """
         Loads and registers modules of the specified type from the database and source code.
@@ -285,16 +224,23 @@ class ModulesController(BaseManager):
         """, (self.module_type,))
 
         for row in rows:
-            module_name = row[2]
+            self.load_db_module(self.db_module_path(row[2]), row)
 
-            entry = self.get(module_name)
-            plugin_package = entry[10] if isinstance(entry, tuple) and len(entry) > 10 else None
-            module_path = f'{plugin_package}.{module_name}' if plugin_package else self.get_module_path(module_name)
-            self.load_db_module(module_path, row)
+    def db_module_path(self, module_name):
+        """The dotted path a database module loads to, in its plugin when
+        it overrides a plugin module."""
+        entry = self.get(module_name)
+        plugin_package = entry[10] if isinstance(entry, tuple) and len(entry) > 10 else None
+        return f'{plugin_package}.{module_name}' if plugin_package else self.get_module_path(module_name)
 
     def load_db_module(self, module_path, row):
         db_id, uuid, module_name, config, metadata, folder_path = row
         metadata = json.loads(metadata)
+        try:
+            config = module_cipher.decrypt_config(json.loads(config), uuid)
+        except (ValueError, RuntimeError) as e:
+            print(f"Refusing to load module {module_path}: {e}")
+            return
 
         # Remove old module if exists
         if module_path in sys.modules:
@@ -302,12 +248,12 @@ class ModulesController(BaseManager):
 
         ensure_parent_modules(module_path)
         # Create and execute module
-        config = json.loads(config)
         source_code = config.get('data', '')
 
         from gui.pages.modules import get_module_abs_path
         mirror_path = get_module_abs_path(db_id, module_name=module_name)
-        origin = str(mirror_path) if mirror_path and os.path.isfile(mirror_path) else None
+        is_mirrored = getattr(sys, 'frozen', False) or os.path.isfile(mirror_path or '')
+        origin = str(mirror_path) if mirror_path and is_mirrored else None
 
         loader = VirtualModuleLoader(source_code)
         spec = importlib.util.spec_from_loader(module_path, loader, origin=origin)
@@ -352,10 +298,13 @@ class ModulesController(BaseManager):
         db_id = self._resolve_module_db_id(module_name)
         if db_id is None:
             return None
-        config = sql.get_scalar(
-            "SELECT config FROM modules WHERE id = ?",
-            (db_id,), load_json=True,
-        ) or {}
+        row_uuid, config, baked = sql.get_results(
+            "SELECT uuid, config, baked FROM modules WHERE id = ?",
+            (db_id,), return_type='tuple',
+        )
+        config = json.loads(config)
+        if not baked:
+            config = module_cipher.decrypt_config(config, row_uuid)
         source_code = config.get('data', '')
         target = get_module_abs_path(db_id, module_name=module_name)
         if target is None:
@@ -414,40 +363,42 @@ class ModulesController(BaseManager):
         all_module_infos = list(discovered_module_infos) + list(plugin_module_infos)
 
         folder_id = get_module_type_folder_id(self.module_type)
+        existing_rows = {}
+        for row in sql.get_results(
+            "SELECT name, id, config, metadata, baked FROM modules WHERE folder_id = ?",
+            (folder_id,),
+        ):
+            existing_rows.setdefault(row[0], row[1:])
+        is_frozen = getattr(sys, 'frozen', False)
         for cls, module_path_str, kind_folder in all_module_infos:
             module_name = module_path_str.split('.')[-1]
             module = sys.modules[module_path_str]
-            try:
-                source_code = inspect.getsource(module)
-            except TypeError:
-                # DB-backed VirtualModuleLoader override; already tracked in DB.
+            if hasattr(module.__loader__, 'source_code'):
+                # DB-backed override; already tracked in DB.
                 continue
+            source_code = inspect.getsource(module)
             config = {'data': source_code, "name": module_name}
-            metadata = get_metadata(config)
 
             # Upsert: disk source is always the source of truth for
             # source-discovered modules, so they're marked ``baked`` (except
             # when frozen, where ``baked=0`` holds edits to bundled modules).
-            # ``locked`` keeps its existing value (1 for a brand-new row);
             # ``enabled`` is carried over from the previous DB state.
-            existing = sql.get_results(
-                "SELECT id, json_extract(config, '$.enabled') FROM modules WHERE name = ? AND folder_id = ?",
-                (module_name, folder_id),
-            ) or []
-            db_id = existing[0][0] if existing else None
-            if existing and existing[0][1] is not None:
-                config['enabled'] = bool(existing[0][1])
+            db_id, db_config, db_metadata, db_baked = existing_rows.get(module_name, (None, None, None, None))
+            db_config = json.loads(db_config) if db_config else {}
+            if db_config.get('enabled') is not None:
+                config['enabled'] = bool(db_config['enabled'])
+
+            unchanged = db_id is not None and db_config == config and (is_frozen or db_baked == 1)
+            metadata = json.loads(db_metadata) if unchanged and db_metadata else get_metadata(config)
 
             if db_id is None:
-                sql.execute(
-                    "INSERT INTO modules (name, config, folder_id, metadata, baked, locked) VALUES (?, ?, ?, ?, 1, 1)",
+                db_id = sql.execute(
+                    "INSERT INTO modules (name, config, folder_id, metadata, baked) VALUES (?, ?, ?, ?, 1)",
                     (module_name, json.dumps(config), folder_id, json.dumps(metadata)),
                 )
-                db_id = sql.get_scalar(
-                    "SELECT id FROM modules WHERE name = ? AND folder_id = ?",
-                    (module_name, folder_id),
-                )
-            elif getattr(sys, 'frozen', False):
+            elif unchanged or (is_frozen and not db_baked):
+                pass
+            elif is_frozen:
                 sql.execute(
                     "UPDATE modules SET config = ?, metadata = ? WHERE id = ?",
                     (json.dumps(config), json.dumps(metadata), db_id),

@@ -4,47 +4,49 @@ Pages are special widgets with a navigation button added to the sidebar or setti
 
 Pattern: Pages instantiate re-usable Widgets with specific configurations rather than implementing UI logic themselves.
 
-Example: Page_Tool_Settings (src/gui/pages/tools.py:28-92)
+Example: Page_Tool_Settings (src/plugins/workflows/pages/tools.py)
 ```
 class Page_Tool_Settings(ConfigDBTree):  # ← Extends ConfigDBTree widget
   display_name = 'Tools'
   icon_path = ":/resources/icon-tool.png"
+  page_type = 'any'  # ← 'main', 'settings' or 'any'
 
   def __init__(self, parent):
       super().__init__(
           parent=parent,
-          manager='tools',           # ← Configuration
+          manager='tools',           # ← Manager of the items
           query="...",              # ← What data to show
           schema=[...],             # ← Tree columns
-          config_widget=self.ToolWorkflowSettings(parent=self),  # ←
-Right panel
+          config_widget=self.Tool_Config_Widget(parent=self),  # ← Right panel
           layout_type='horizontal',
           searchable=True,
           # ... more configuration
       )
 
-  class ToolWorkflowSettings(WorkflowSettings):  # ← Nested widget class
-      pass  # Inherits all behavior, just configures it
+  class Tool_Config_Widget(ChattableWorkflowWidget):  # ← Nested widget class
+      ...
 ```
-The Page does almost nothing - it just:
+The Page mostly configures, it:
 1. Extends ConfigDBTree widget
-2. Configures it with table, query, schema
-3. Specifies WorkflowSettings as the config widget
-4. Optionally overrides methods like on_edited()
+2. Configures it with a manager, query and schema
+3. Specifies the config widget for the selected item
+4. Overrides methods only where it needs to, like on_edited()
 
 ## Nested Widget Classes
 
-Pages define widget subclasses inline to configure them:
+Pages define widget subclasses inline to configure them, e.g. Page_Entities (src/plugins/workflows/pages/agents.py):
 
+```
 class Page_Entities(ConfigDBTree):
   def __init__(self, parent):
       super().__init__(
           config_widget=self.Entity_Config_Widget(parent=self),  # ←
       )
 
-  class Entity_Config_Widget(ConfigJoined):  # ← Nested class
+  class Entity_Config_Widget(WorkflowSettings):  # ← Nested class
       # ... configuration ...
+```
 
 This keeps related configurations together while maintaining separation.
 
-**All page modules:** Daemons, Modules, Display, Icons, System, Tttt, Settings, Tools, Embroidery, Models, Finance, Skills, Files, Slopify, Chat, Projects, Company_search, Plans, Videos, Tasks, Jobs, Agents, Companies_house, Blocks, Contacts, Telephony, Environments, Product_search, Contexts, Voices, Open_food, Claude
+**All page modules:** Modules, Secrets, System, Icons, Settings, Display, Daemons, Environments, Telephony, Blocks, Embroidery, Tasks, Models, Companies_house, Voice_training_settings, Contacts, Chat, Contexts, Product_search, Videos, Jobs, Projects, Open_food, Agents, Slopify, Voices, Ebay_settings, Company_search, Tools, Ebay, Usage, Voice_models, Skills, Finance, Files, Codex, Claude, Post its

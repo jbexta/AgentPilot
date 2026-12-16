@@ -44,7 +44,7 @@
     "Effort": "Iarracht",
     "Max budget": "Uasbhuiséad",
     "Stop the turn once it costs this many USD.": "Stop an seal nuair a chosnaíonn sé an méid seo USD.",
-    "Force subscription login": "Cuir iallach ar logáil isteach le síntiús",
+    "Use subscription login": "Cuir iallach ar logáil isteach le síntiús",
     "Ignore API keys and bill your own Claude subscription login instead.": "Déan neamhaird d'eochracha API agus gearr an táille ar do shíntiús Claude féin ina n-ionad.",
     "Verbatim prompts": "Leideanna focal ar fhocal",
     "Send prompts as written: no @path file expansion or slash commands.": "Seol leideanna mar atá siad scríofa: gan leathnú comhad @conair ná orduithe slaise.",

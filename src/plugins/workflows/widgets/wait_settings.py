@@ -22,6 +22,6 @@ class WaitSettings(ConfigJoined):
                     'minimum': 0,
                     'maximum': 3600,
                     'step': 1,
-                    'default': 5,
+                    'default': 1,
                 },
             ]

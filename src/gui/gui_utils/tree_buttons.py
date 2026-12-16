@@ -4,6 +4,7 @@ from gui.gui_utils.custom_menu import CustomMenu
 class TreeButtons(CustomMenu):
     def __init__(self, parent, extra_buttons=[]):
         super().__init__(parent)
+        self.setProperty('class', 'tree-buttons')
         self.schema = [
             {
                 'text': 'Add',

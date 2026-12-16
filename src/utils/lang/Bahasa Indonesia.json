@@ -44,7 +44,7 @@
     "Effort": "Upaya",
     "Max budget": "Anggaran maks.",
     "Stop the turn once it costs this many USD.": "Hentikan giliran setelah biayanya mencapai sejumlah USD ini.",
-    "Force subscription login": "Paksa login langganan",
+    "Use subscription login": "Paksa login langganan",
     "Ignore API keys and bill your own Claude subscription login instead.": "Abaikan kunci API dan tagihkan ke langganan Claude Anda sendiri.",
     "Verbatim prompts": "Prompt apa adanya",
     "Send prompts as written: no @path file expansion or slash commands.": "Kirim prompt sesuai yang ditulis: tanpa ekspansi file @path atau perintah garis miring.",

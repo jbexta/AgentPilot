@@ -1,6 +1,16 @@
 import logging
 import os
+import sys
 import inspect
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'plugins', 'litellm'))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'plugins', 'finance', 'vendor'))
+
+if sys.argv[1:2] == ['--safe-worker']:
+    from utils import _safe_worker
+    _safe_worker.main(sys.argv[2])
+    sys.exit()
+
 from gui.main import launch
 from utils import console_log
 
@@ -45,8 +55,13 @@ if SHOW_TRACE:
     sys.settrace(trace_calls)
 
 
-if __name__ == '__main__':
+def main():
     console_log.start()
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s  %(message)s', datefmt='%H:%M:%S')
+
     launch()
+
+
+if __name__ == '__main__':
+    main()
     

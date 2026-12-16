@@ -5,35 +5,34 @@ import qasync
 from PySide6.QtCore import QProcess, QProcessEnvironment, Qt
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtWidgets import (
-    QButtonGroup, QComboBox, QDialog, QLabel, QLineEdit, QProgressBar,
-    QPushButton, QWidget,
+    QButtonGroup, QComboBox, QLabel, QLineEdit, QPushButton,
 )
 
 from gui.gui_utils.helpers import colorize_pixmap
-from gui.gui_utils.layouts import CHBoxLayout, CVBoxLayout
+from gui.gui_utils.layouts import CHBoxLayout
+from gui.gui_utils.new_item_dialog import NewItemDialog
 from plugins.projects.utils import github, vcs
+from plugins.projects.utils.new_project_type_dialog import (
+    NewProjectTypeDialog,
+)
 
 
-class NewProjectDialog(QDialog):
+class NewProjectDialog(NewItemDialog):
     """Creates a project folder in `projects_dir`, empty or cloned from git.
-    On accept, `name`, `path` and `project_type` describe the new project."""
+    On accept, `name`, `path` and `project_type` describe the new project,
+    `new_type_name` and `new_type_description` a project type to create."""
 
     def __init__(self, parent, projects_dir, project_types):
-        super().__init__(parent)
+        super().__init__(parent, 'New Project', 'Create a new project')
         self.projects_dir = projects_dir
         self.name = ''
         self.path = ''
         self.project_type = ''
+        self.new_type_name = ''
+        self.new_type_description = ''
+        self.new_type_index = None
         self.name_edited = False
         self.clone_output = ''
-
-        self.setObjectName('newProjectDialog')
-        self.setWindowTitle('New Project')
-        self.setAttribute(Qt.WA_DeleteOnClose)
-        self.setFixedWidth(520)
-
-        title = QLabel('Create a new project')
-        title.setObjectName('newProjectTitle')
 
         self.empty_btn = self.mode_button('Empty project', ':/resources/icon-new.png')
         self.clone_btn = self.mode_button('Clone repository', ':/resources/icon-import.png')
@@ -61,6 +60,10 @@ class NewProjectDialog(QDialog):
         for project_type in project_types:
             self.type_combo.addItem(project_type.capitalize(), project_type)
         self.type_combo.setCurrentIndex(max(self.type_combo.findData('general'), 0))
+        self.type_combo.insertSeparator(self.type_combo.count())
+        self.type_combo.addItem('< NEW >', '')
+        self.type_index = self.type_combo.currentIndex()
+        self.type_combo.activated.connect(self.on_type_activated)
         self.type_combo.setFixedWidth(150)
         name_row = CHBoxLayout()
         name_row.setSpacing(12)
@@ -72,48 +75,11 @@ class NewProjectDialog(QDialog):
         self.location_lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.location_lbl.setWordWrap(True)
 
-        self.error_lbl = QLabel()
-        self.error_lbl.setObjectName('newProjectError')
-        self.error_lbl.setWordWrap(True)
-
-        self.progress_bar = QProgressBar()
-        self.progress_bar.setObjectName('newProjectProgress')
-        self.progress_bar.setTextVisible(False)
-        self.progress_bar.setFixedHeight(4)
-        self.status_lbl = QLabel()
-        self.status_lbl.setObjectName('newProjectStatus')
-
-        self.cancel_btn = QPushButton('Cancel')
-        self.cancel_btn.setProperty('class', 'dialog-button')
-        self.cancel_btn.setAutoDefault(False)
-        self.cancel_btn.clicked.connect(self.reject)
-        self.create_btn = QPushButton()
-        self.create_btn.setProperty('class', 'dialog-button')
-        self.create_btn.setProperty('primary', True)
-        self.create_btn.setDefault(True)
-        self.create_btn.clicked.connect(self.on_create)
-        button_row = CHBoxLayout()
-        button_row.setSpacing(8)
-        button_row.addStretch(1)
-        button_row.addWidget(self.cancel_btn)
-        button_row.addWidget(self.create_btn)
-
-        self.layout = CVBoxLayout(self)
-        self.layout.setContentsMargins(24, 20, 24, 20)
-        self.layout.addWidget(title)
-        self.layout.addSpacing(16)
-        self.layout.addLayout(mode_row)
-        self.layout.addSpacing(18)
-        self.layout.addWidget(self.url_field)
-        self.layout.addLayout(name_row)
-        self.layout.addWidget(self.location_lbl)
-        self.layout.addSpacing(6)
-        self.layout.addWidget(self.error_lbl)
-        self.layout.addWidget(self.progress_bar)
-        self.layout.addSpacing(4)
-        self.layout.addWidget(self.status_lbl)
-        self.layout.addSpacing(18)
-        self.layout.addLayout(button_row)
+        self.body.addLayout(mode_row)
+        self.body.addSpacing(18)
+        self.body.addWidget(self.url_field)
+        self.body.addLayout(name_row)
+        self.body.addWidget(self.location_lbl)
 
         self.cancelled = False
         self.process = QProcess(self)
@@ -136,17 +102,6 @@ class NewProjectDialog(QDialog):
         btn.setCursor(Qt.PointingHandCursor)
         return btn
 
-    def field(self, label_text, input_widget):
-        label = QLabel(label_text)
-        label.setProperty('class', 'new-project-label')
-        widget = QWidget()
-        layout = CVBoxLayout(widget)
-        layout.setSpacing(6)
-        layout.setContentsMargins(0, 0, 0, 14)
-        layout.addWidget(label)
-        layout.addWidget(input_widget)
-        return widget
-
     def is_clone(self):
         return self.clone_btn.isChecked()
 
@@ -165,6 +120,27 @@ class NewProjectDialog(QDialog):
 
     def on_name_edited(self, text):
         self.name_edited = bool(text)
+
+    def on_type_activated(self, index):
+        if index != self.type_combo.count() - 1:
+            self.type_index = index
+            return
+        self.type_combo.setCurrentIndex(self.type_index)
+        dialog = NewProjectTypeDialog(self)
+        dialog.accepted.connect(
+            lambda: self.add_new_type(dialog.name, dialog.description)
+        )
+        dialog.open()
+
+    def add_new_type(self, name, description):
+        if self.new_type_index is not None:
+            self.type_combo.removeItem(self.new_type_index)
+        self.new_type_index = self.type_combo.count() - 2
+        self.new_type_name = name
+        self.new_type_description = description
+        self.type_combo.insertItem(self.new_type_index, name or 'New type')
+        self.type_combo.setCurrentIndex(self.new_type_index)
+        self.type_index = self.new_type_index
 
     def validation_error(self):
         name = self.name_edit.text().strip()
@@ -196,12 +172,7 @@ class NewProjectDialog(QDialog):
             bool(name) and not error
             and (not clone or bool(self.url_edit.text().strip()))
         )
-        self.layout.activate()
-        self.adjustSize()
-
-    def show_error(self, text):
-        self.error_lbl.setText(text)
-        self.error_lbl.setVisible(bool(text))
+        self.fit()
 
     def set_busy(self, busy):
         for widget in (self.empty_btn, self.clone_btn, self.url_edit, self.name_edit, self.type_combo):
@@ -220,6 +191,10 @@ class NewProjectDialog(QDialog):
         self.name = self.name_edit.text().strip()
         self.path = self.target_path()
         self.project_type = self.type_combo.currentData()
+        if self.type_combo.currentIndex() == self.new_type_index:
+            self.project_type = 'general'
+        else:
+            self.new_type_name = self.new_type_description = ''
         if not self.is_clone():
             os.makedirs(self.path)
             self.accept()

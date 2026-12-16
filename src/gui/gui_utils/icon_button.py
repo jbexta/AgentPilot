@@ -51,6 +51,9 @@ class IconButton(QPushButton):
             self.setToolTip(tooltip)
         if text:
             self.setText(text)
+        self.setFlat(not text)
+        if not text:
+            self.setProperty('class', 'icon-button')
         if checkable:
             self.setCheckable(True)
 

@@ -1,8 +1,5 @@
 from PySide6.QtGui import Qt
 from gui.widgets.config_fields import ConfigFields
-from gui.widgets.config_tabs import ConfigTabs
-from gui.widgets.config_pages import ConfigPages
-from utils.helpers import set_module_type
 
 
 class UserSettings(ConfigFields):

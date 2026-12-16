@@ -2,6 +2,10 @@
 import glob
 import os
 import platform
+import sys
+
+sys.path.insert(0, 'src/plugins/litellm')
+sys.path.insert(0, 'src/plugins/finance/vendor')
 
 from PyInstaller.building.build_main import Analysis, PYZ, EXE, COLLECT, BUNDLE
 from PyInstaller.utils.hooks import copy_metadata, collect_data_files
@@ -20,19 +24,30 @@ if os.path.exists('src/utils/models.json'):
 datas.append(('src/utils/resources.rcc', 'utils'))
 datas.append(('src/utils/lang', 'utils/lang'))
 
+# The source the app mirrors next to the executable, except folders with a `.nomirror` file
+for dirpath, dirnames, filenames in os.walk('src'):
+    if '.nomirror' in filenames:
+        dirnames.clear()
+        continue
+    dirnames[:] = [d for d in dirnames if d != '__pycache__']
+    if any(f.endswith('.py') for f in filenames):
+        datas.append((os.path.join(dirpath, '*.py'), os.path.join('src_bundle', os.path.relpath(dirpath, 'src'))))
+
 datas += copy_metadata('jupyter_client')
 datas += copy_metadata('jupyter_core')
 datas += copy_metadata('traitlets')
 datas += copy_metadata('ipykernel')
 
 datas += collect_data_files('litellm')
+datas += collect_data_files('pynecore')
+datas += collect_data_files('tzdata')
 datas += collect_data_files('debugpy')
 datas += collect_data_files('ipykernel')
 datas += collect_data_files('jupyter_core')
 
 a = Analysis(
     ['src/__main__.py'],
-    pathex=[],
+    pathex=['src/plugins/litellm', 'src/plugins/finance/vendor'],
     binaries=[],
     datas=datas,
     hiddenimports=[
@@ -43,6 +58,8 @@ a = Analysis(
         'ipykernel',
         'tiktoken_ext',
         'tiktoken_ext.openai_public',
+        'utils._safe_worker',
+        'RestrictedPython',
     ],
     hookspath=[],
     hooksconfig={},
@@ -64,7 +81,7 @@ pyz = PYZ(a.pure)
 exe_args = {
     'debug': False,
     'strip': False,
-    'upx': True,
+    'upx': False,
     'console': True if platform.system() == 'Windows' else False,
     'name': 'AgentPilot',
 }
@@ -82,7 +99,7 @@ if platform.system() == 'Darwin':
         a.binaries,
         a.datas,
         strip=False,
-        upx=True,
+        upx=False,
         name='AgentPilot',
     )
 

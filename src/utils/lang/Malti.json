@@ -44,7 +44,7 @@
     "Effort": "Sforz",
     "Max budget": "Baġit massimu",
     "Stop the turn once it costs this many USD.": "Waqqaf id-dawra meta tiswa dan l-ammont ta' USD.",
-    "Force subscription login": "Ġiegħel login bl-abbonament",
+    "Use subscription login": "Ġiegħel login bl-abbonament",
     "Ignore API keys and bill your own Claude subscription login instead.": "Injora ċ-ċwievet tal-API u minflok iċċarġja l-abbonament tiegħek ta' Claude.",
     "Verbatim prompts": "Prompts kelma b'kelma",
     "Send prompts as written: no @path file expansion or slash commands.": "Ibgħat il-prompts kif miktuba: l-ebda espansjoni ta' fajls @mogħdija jew kmandi bis-slash.",

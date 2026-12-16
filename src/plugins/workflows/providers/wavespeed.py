@@ -1,7 +1,6 @@
 
 import json
 import os
-import time
 
 import aiohttp
 from PySide6.QtWidgets import QMessageBox
@@ -10,11 +9,12 @@ import requests
 from gui import system
 from utils.reset import reset_table
 from utils import sql
-from utils.helpers import display_message, convert_model_json_to_obj
+from utils.helpers import display_message
 from plugins.workflows.managers.providers import Provider
 
 
 class WavespeedProvider(Provider):
+    API_NAME = 'wavespeed'
     BASE_URL = 'https://api.wavespeed.ai/api/v3'
 
     def __init__(self, parent):
@@ -29,22 +29,6 @@ class WavespeedProvider(Provider):
         #     api_key = os.environ.get(api_key[1:], '')
         # if api_key:
         #     os.environ['WAVESPEED_API_KEY'] = api_key
-
-    def _get_api_key(self):
-        """Retrieve and resolve the Wavespeed API key from DB."""
-        api_key = sql.get_scalar(
-            "SELECT api_key FROM apis "
-            "WHERE LOWER(name) = 'wavespeed'"
-        )
-        if api_key and api_key.startswith('$'):
-            api_key = os.environ.get(api_key[1:], '')
-        return api_key
-
-    def _headers(self, api_key):
-        return {
-            'Authorization': f'Bearer {api_key}',
-            'Content-Type': 'application/json',
-        }
 
     async def run_model(self, model_obj, **kwargs):
         """Submit a Wavespeed AI model request and return request_id.
@@ -61,42 +45,15 @@ class WavespeedProvider(Provider):
         generator
             Yields JSON string with request_id.
         """
-        # 1. Prepare model object
-        model_obj = convert_model_json_to_obj(model_obj)
-        model_s_params = system.manager.models.get_model(model_obj)
-        model_obj['model_params'] = {
-            **model_obj.get('model_params', {}),
-            **model_s_params,
-        }
-        model_name = model_obj['_model_name']
-
-        # 2. Extract and validate API key
-        api_key = model_obj['model_params'].get('api_key')
+        model_name, api_key, arguments = self._prepare_model(model_obj)
         if not api_key or api_key == 'NA':
             raise ValueError(
-                "WAVESPEED_API_KEY environment variable not set"
+                "Configure a Wavespeed API key"
             )
 
-        # 3. Build arguments from model_params
-        arguments = {
-            k: v for k, v in model_obj.get('model_params', {}).items()
-            if k not in ['api_key', 'api_base']
-        }
+        arguments = {k: self._media_url(v) for k, v in arguments.items()}
 
-        # Media upload fields store {"url": ..., "local_path": ...} --
-        # extract just the URL before sending to the API.
-        for k, v in arguments.items():
-            if not isinstance(v, str):
-                continue
-            try:
-                obj = json.loads(v)
-            except (json.JSONDecodeError, TypeError):
-                continue
-            if isinstance(obj, dict) and len(obj) == 2:
-                if 'url' in obj and 'local_path' in obj:
-                    arguments[k] = obj['url']
-
-        # 4. Submit task
+        # Submit task
         async with aiohttp.ClientSession() as session:
             async with session.post(
                 f'{self.BASE_URL}/{model_name}',
@@ -118,17 +75,7 @@ class WavespeedProvider(Provider):
 
         # Use the poll URL provided by the API as request_id
         poll_url = data['data']['urls']['get']
-
-        # 5. Return generator that yields request_id as JSON string
-        def request_id_generator():
-            yield json.dumps({
-                'request_id': poll_url,
-                'model_name': model_name,
-                'provider': 'wavespeed',
-                'status': 'queued',
-            })
-
-        return request_id_generator()
+        return self._queued('wavespeed', poll_url, model_name)
 
     async def get_request_status(self, model_name, request_id):
         """Return normalized status dict for a queued request.
@@ -224,12 +171,12 @@ class WavespeedProvider(Provider):
         #     (api_id,),
         # )
 
-        api_key = os.getenv("WAVESPEED_API_KEY") # todo self._get_api_key()
+        api_key = self._get_api_key() or system.manager.secrets.resolve_provider('$WAVESPEED_API_KEY')
         if not api_key:
             display_message(
                 icon=QMessageBox.Warning,
                 title="API Key Required",
-                message="WAVESPEED_API_KEY environment variable not set",
+                message="Configure a Wavespeed API key",
             )
             return
 
@@ -327,75 +274,3 @@ class WavespeedProvider(Provider):
                 message=f"An error occurred while syncing Wavespeed models: {e}"
             )
             return
-
-    def resolve_schema(self, schema):
-        """Resolve complex JSON schemas into a single type.
-
-        Returns
-        -------
-        tuple
-            (resolved_schema_dict, is_nullable)
-        """
-        is_nullable = False
-
-        if 'anyOf' in schema or 'oneOf' in schema:
-            choices = schema.get('anyOf') or schema.get('oneOf')
-            valid_options = []
-
-            for choice in choices:
-                if choice.get('type') == 'null':
-                    is_nullable = True
-                else:
-                    valid_options.append(choice)
-
-            if valid_options:
-                inner_number = next(
-                    (c for c in valid_options
-                        if c.get('type') == 'number'), None
-                )
-                inner_integer = next(
-                    (c for c in valid_options
-                        if c.get('type') == 'integer'), None
-                )
-                inner_enum = next(
-                    (c for c in valid_options
-                        if c.get('enum')), None
-                )
-                inner_string = next(
-                    (c for c in valid_options
-                        if c.get('type') == 'string'), None
-                )
-                inner_array = next(
-                    (c for c in valid_options
-                        if c.get('type') == 'array'), None
-                )
-
-                chosen = valid_options[0]
-
-                if len(valid_options) == 2:
-                    if inner_number and inner_integer:
-                        chosen = inner_number
-                        if 'le' in schema:
-                            chosen['maximum'] = float(schema['le'])
-                        if 'ge' in schema:
-                            chosen['minimum'] = float(schema['ge'])
-                    elif inner_enum and inner_string:
-                        chosen = inner_enum
-                    elif inner_array and inner_string:
-                        chosen = inner_array
-
-                chosen_schema, inner_nullable = self.resolve_schema(
-                    chosen
-                )
-                return chosen_schema, (is_nullable or inner_nullable)
-
-            return {'type': 'null'}, True
-
-        elif 'allOf' in schema:
-            merged_schema = {}
-            for sub_schema in schema['allOf']:
-                resolved_sub, _ = self.resolve_schema(sub_schema)
-                merged_schema.update(resolved_sub)
-            return merged_schema, False
-
-        return schema, False

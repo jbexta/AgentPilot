@@ -1,13 +1,18 @@
 import asyncio
 import json
+import re
+from contextlib import suppress
 
-from plugins.workflows.utils import mcp_server
-from plugins.workflows.utils.acp import AcpAgent, kill_tagged
+from gui import system
+from plugins.codex.utils import usage
+from plugins.projects.utils import worktrees
+from plugins.workflows.members.base import AcpAgent, kill_tagged
 from plugins.workflows.utils.jsonrpc import JsonRpcClient, JsonRpcError
-from plugins.workflows.utils.runs import get_run_manager
+from utils import sql
 from utils.helpers import set_module_type
 
-APPROVAL_REQUESTS = ('item/commandExecution/requestApproval', 'item/fileChange/requestApproval')
+# Codex runs commands as e.g. /bin/bash -lc 'echo hi'
+SHELL_WRAPPER = re.compile(r"^\S*/(?:ba|z)?sh -lc '(.*)'$", re.DOTALL)
 
 
 def diff_texts(diff):
@@ -30,53 +35,39 @@ def as_tool_call(item):
     or None if it isn't a tool call."""
     status = {'completed': 'completed', 'failed': 'failed', 'declined': 'failed'}.get(
         item.get('status'), 'in_progress')
-    item_type = item.get('type')
-    if item_type == 'commandExecution':
-        command = item.get('command')
+    if item['type'] == 'commandExecution':
+        command = item['command']
+        if shell := SHELL_WRAPPER.match(command):
+            command = shell[1].replace("'\\''", "'")
         output = item.get('aggregatedOutput') or ''
         if item.get('exitCode') not in (None, 0):
             output += f"\n(exit code {item['exitCode']})"
-        return {
-            'title': 'Shell',
-            'kind': 'execute',
-            'rawInput': {'command': ' '.join(command) if isinstance(command, list) else command},
-            'rawOutput': output,
-            'status': status,
-        }
-    if item_type == 'fileChange':
-        changes = item.get('changes') or []
-        tool_call = {
-            'title': 'Edit',
-            'kind': 'edit',
-            'locations': [{'path': c['path']} for c in changes if c.get('path')],
-            'status': status,
-        }
+        return {'title': 'Shell', 'kind': 'execute', 'status': status, 'rawOutput': output,
+                'rawInput': {'command': command, 'cwd': item['cwd']}}
+    if item['type'] == 'fileChange':
+        changes = item['changes']
+        tool_call = {'title': 'Edit', 'kind': 'edit', 'status': status,
+                     'locations': [{'path': c['path']} for c in changes]}
         if changes:
-            old, new = diff_texts(changes[0].get('diff') or '')
+            old, new = diff_texts(changes[0]['diff'])
             tool_call['diff'] = {'path': changes[0]['path'], 'oldText': old, 'newText': new}
         return tool_call
-    if item_type == 'mcpToolCall':
-        return {
-            'title': f"{item.get('server')}/{item.get('tool')}",
-            'kind': 'other',
-            'rawInput': item.get('arguments') or {},
-            'rawOutput': item.get('error') or item.get('result'),
-            'status': status,
-        }
-    if item_type == 'webSearch':
-        return {
-            'title': 'WebSearch',
-            'kind': 'fetch',
-            'rawInput': {'query': item.get('query', '')},
-            'status': status,
-        }
+    if item['type'] == 'mcpToolCall':
+        output = (item.get('error') or {}).get('message') or '\n'.join(
+            c.get('text', '') for c in (item.get('result') or {}).get('content', []))
+        return {'title': f"{item['server']}/{item['tool']}", 'kind': 'other', 'status': status,
+                'rawInput': item['arguments'] or {}, 'rawOutput': output}
+    if item['type'] == 'webSearch':
+        return {'title': 'WebSearch', 'kind': 'fetch', 'status': status,
+                'rawInput': {'query': item['query']}}
     return None
 
 
 @set_module_type(module_type='Members', settings='codex_settings')
 class Codex(AcpAgent):
     """Runs the official ``codex app-server`` (JSON-RPC over stdio) instead
-    of ACP, configured with ``-c`` overrides per run."""
+    of ACP. The member's settings go with each thread request, and the
+    login and app tools with ``-c`` config overrides."""
     agent_name = 'Codex'
     context_files = ('AGENTS.md',)
     skills_dir = '.agents/skills'
@@ -85,42 +76,79 @@ class Codex(AcpAgent):
     install_hint = 'Install it with `npm i -g @openai/codex`, then run `codex login`.'
     api_key_env_vars = ('OPENAI_API_KEY', 'CODEX_API_KEY')
 
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
-        self._turn_id = None
-        self._turn_done = None
+    _client = None  # the app-server client while a turn is running
+    _turn_id = None
+    _turn_done = None
 
-    def config_overrides(self, system_msg, mcp_url):
-        overrides = {
-            'approval_policy': self.config.get('chat.approval_policy', 'on-request'),
-            'sandbox_mode': self.config.get('chat.sandbox', 'workspace-write'),
+    get_usage = classmethod(usage.get_usage)
+    read_tokens = staticmethod(usage.read_tokens)
+
+    async def queue_message(self, text):
+        """Steer the running turn with a message. False when no turn is
+        running."""
+        if self._client is None or self._turn_id is None:
+            return False
+        try:
+            await self._client.request('turn/steer', {
+                'threadId': self._session_id,
+                'input': [{'type': 'text', 'text': text}],
+                'expectedTurnId': self._turn_id,
+            })
+        except JsonRpcError:  # the turn ended meanwhile
+            return False
+        self._put('user', text)
+        return True
+
+    def thread_params(self, system_msg, working_dir):
+        """The member's settings, for starting, resuming or forking a
+        thread."""
+        sandbox = self.config.get('chat.sandbox', 'workspace-write')
+        if sandbox == 'danger-full-access' and worktrees.get(self.workflow.context_id):
+            # The sandbox keeps writes in the working dir, the worktree
+            sandbox = 'workspace-write'
+        params = {
+            'cwd': working_dir,
+            'approvalPolicy': self.config.get('chat.approval_policy', 'on-request'),
+            'sandbox': sandbox,
         }
         if model := self.config.get('chat.codex_model', ''):
-            overrides['model'] = model
-        if effort := self.config.get('chat.effort', None):
-            overrides['model_reasoning_effort'] = effort
+            params['model'] = model
         if system_msg:
-            overrides['developer_instructions'] = system_msg
-        if self.config.get('chat.force_subscription', True):
-            overrides['forced_login_method'] = 'chatgpt'
-        if mcp_url:
-            overrides['mcp_servers.ui.url'] = mcp_url
-        return overrides
+            params['developerInstructions'] = system_msg
+        return params
+
+    def _fork_turn(self):
+        """The turn to fork the thread after, when the current branch left
+        the thread before its end, else None."""
+        if not self._session_id:
+            return None
+        anchor = next((
+            m for m in reversed(self.workflow.message_history.messages)
+            if m.log and m.log.get('session_id') == self._session_id and m.log.get('uuid')
+        ), None)
+        later = anchor and sql.get_scalar(
+            "SELECT 1 FROM contexts_messages "
+            "WHERE id > ? AND json_extract(log, '$.session_id') = ? "
+            "AND json_extract(log, '$.context_id') = ? "
+            "AND json_extract(log, '$.uuid') != ? LIMIT 1",
+            (anchor.id, self._session_id, self.workflow.context_id, anchor.log['uuid']))
+        return anchor.log['uuid'] if later else None
 
     async def stream(self, *args, **kwargs):
         if message := self.not_installed_message():
             yield 'system', message
             return
         prompt, system_msg, working_dir, run_tag, env = await self._start_turn()
-        self._turn_id = None
+        self._turn_id = self._uuid = self._prompt_uuid = None
         self._turn_done = asyncio.get_running_loop().create_future()
         mcp_url, mcp_token = await self._register_app_tools()
-        # Values are TOML, which reads JSON strings, numbers and booleans.
-        overrides = [
-            arg for key, value in self.config_overrides(system_msg, mcp_url).items()
-            for arg in ('-c', f'{key}={json.dumps(value)}')
-        ]
-        command = [self.command[0], *overrides, *self.command[1:]]
+        command = list(self.command)
+        if self.config.get('chat.force_subscription', True):
+            command += ['-c', 'forced_login_method="chatgpt"']
+        if mcp_url:
+            command += ['-c', f'mcp_servers.ui.url={json.dumps(mcp_url)}']  # TOML reads JSON strings
+        thread_params = self.thread_params(system_msg, working_dir)
+        fork_turn = self._fork_turn()
         try:
             async with JsonRpcClient(
                 command, working_dir, env,
@@ -130,7 +158,8 @@ class Codex(AcpAgent):
                 jsonrpc_header=False,
             ) as client:
                 stop_task = asyncio.create_task(self._watch_stop(
-                    lambda: self._interrupt(client), client.disconnect))
+                    lambda: client.request('turn/interrupt', {'threadId': self._session_id, 'turnId': self._turn_id}),
+                    client.disconnect))
                 client.exited.add_done_callback(lambda _: self._turn_done.done() or self._turn_done.set_exception(
                     ConnectionError('Codex exited before finishing the turn')))
                 try:
@@ -140,89 +169,89 @@ class Codex(AcpAgent):
                     await client.notify('initialized', {})
                     thread = None
                     if self._session_id:
-                        try:
-                            thread = await client.request('thread/resume', {'threadId': self._session_id})
-                        except JsonRpcError:
-                            pass
-                    if thread is None:
-                        thread = await client.request('thread/start', {'cwd': working_dir})
+                        with suppress(JsonRpcError):
+                            thread = await client.request(
+                                'thread/fork' if fork_turn else 'thread/resume',
+                                {'threadId': self._session_id, 'excludeTurns': True, **thread_params,
+                                 **({'lastTurnId': fork_turn} if fork_turn else {})})
+                    thread = thread or await client.request('thread/start', thread_params)
                     self._session_id = thread['thread']['id']
-                    turn = await client.request('turn/start', {
-                        'threadId': self._session_id,
-                        'input': [{'type': 'text', 'text': prompt}],
-                    })
-                    self._turn_id = turn['turn']['id']
+                    turn_params = {'threadId': self._session_id, 'input': [{'type': 'text', 'text': prompt}]}
+                    if effort := self.config.get('chat.effort', None):
+                        turn_params['effort'] = effort
+                    turn = await client.request('turn/start', turn_params)
+                    # Saved with the turn's messages, where a branch can fork
+                    self._turn_id = self._uuid = self._prompt_uuid = turn['turn']['id']
+                    self._client = client
+                    await self.take_held_messages()
                     async for block in self._relay(self._turn_done):
                         yield block
-                    if self.workflow and self.workflow.stop_requested:
+                    if self.workflow.stop_requested:
                         return
                     turn = self._turn_done.result()
-                    if turn.get('status') == 'failed':
-                        error = (turn.get('error') or {}).get('message', 'The turn failed')
-                        yield 'system', f'Stopped: {error}'
+                    if turn['status'] == 'failed':
+                        yield 'system', f"Stopped: {(turn.get('error') or {}).get('message', 'The turn failed')}"
                 finally:
+                    self._client = None
                     stop_task.cancel()
-                    if self.workflow and self.workflow.stop_requested:
+                    if self.workflow.stop_requested:
                         await client.disconnect()
                         await asyncio.to_thread(kill_tagged, run_tag)
         finally:
             if mcp_token:
-                mcp_server.unregister(mcp_token)
-
-    async def _interrupt(self, client):
-        if self._turn_id:
-            await client.request('turn/interrupt', {'threadId': self._session_id, 'turnId': self._turn_id})
+                system.manager.mcp_server.unregister(mcp_token)
 
     def _on_codex_notification(self, method, params):
         if method == 'turn/completed':
             if not self._turn_done.done():
-                self._turn_done.set_result(params.get('turn') or {})
-        elif method == 'error' and not params.get('willRetry'):
-            self._flush_chunks()
-            self._put('system', f"Error: {(params.get('error') or {}).get('message', params)}")
+                self._turn_done.set_result(params['turn'])
+        elif method == 'error' and not params['willRetry']:
+            self._put('system', f"Error: {params['error']['message']}")
         elif method in ('item/started', 'item/completed'):
-            item = params.get('item') or {}
-            completed = method == 'item/completed'
-            if item.get('type') in ('agentMessage', 'reasoning'):
+            item, completed = params['item'], method == 'item/completed'
+            if item['type'] in ('agentMessage', 'reasoning'):
+                text = item.get('text') or '\n\n'.join(item.get('summary') or item.get('content') or [])
+                if completed and text.strip():
+                    self._put('assistant' if item['type'] == 'agentMessage' else 'thinking', text)
+            elif tool_call := as_tool_call(item):
+                self._tool_calls.setdefault(item['id'], {}).update(tool_call)
+                self._show_tool_call(item['id'])
                 if completed:
-                    self._put_message(item)
-                return
-            tool_call = as_tool_call(item)
-            if tool_call is None:
-                return
-            self._tool_calls.setdefault(item['id'], {}).update(tool_call)
-            self._show_tool_call(item['id'])
-            if completed:
-                self._put('agent_tool_result', self._tool_result_text(self._tool_calls[item['id']]))
-
-    def _put_message(self, item):
-        if item['type'] == 'agentMessage':
-            role, text = 'assistant', item.get('text', '')
-        else:
-            role = 'thinking'
-            text = '\n\n'.join(
-                part if isinstance(part, str) else part.get('text', '')
-                for part in item.get('summary') or item.get('content') or []
-            )
-        if text.strip():
-            self._flush_chunks()
-            self._put(role, text)
+                    self._put('agent_tool_result', self._tool_result_text(self._tool_calls[item['id']]))
 
     async def _on_codex_request(self, method, params):
-        """Ask the user to approve a command or file change on its bubble."""
-        if method not in APPROVAL_REQUESTS:
+        """Ask the user to approve a command or file change on its bubble,
+        or to answer Codex's questions in a question bubble."""
+        if method == 'item/tool/requestUserInput':
+            return await self._ask_user(params['questions'])
+        if method not in ('item/commandExecution/requestApproval', 'item/fileChange/requestApproval'):
             return None
-        item_id = params['itemId']
-        if item_id not in self._tool_calls:
-            self._tool_calls[item_id] = {
-                'title': 'Shell' if 'command' in method else 'Edit',
-                'rawInput': {'command': params['command']} if params.get('command') else {},
-            }
-        self._show_tool_call(item_id)
-        approval = get_run_manager().request_confirm(
-            self.workflow.context_id, item_id,
-            label=params.get('reason') or self._tool_calls[item_id].get('title', ''))
-        approved = bool(approval is not None and await approval)
+        command = 'commandExecution' in method
+        tool_call = self._tool_calls.setdefault(params['itemId'], {
+            'title': 'Shell' if command else 'Edit',
+            'kind': 'execute' if command else 'edit',
+            'rawInput': {'command': params.get('command') or '', 'cwd': params.get('cwd')} if command else {},
+        })
+        self._show_tool_call(params['itemId'])
+        # Writing outside the working dir asks to grant its root
+        grant = [{'path': params['grantRoot']}] if params.get('grantRoot') else []
+        if self._touches_main_checkout({**tool_call, 'locations': (tool_call.get('locations') or []) + grant}):
+            approved = False
+        else:
+            approved, _ = await system.manager.runs.confirm(
+                self.workflow.context_id, params['itemId'], label=params.get('reason') or tool_call['title'])
         if self.workflow.stop_requested:
             return {'decision': 'cancel'}
         return {'decision': 'accept' if approved else 'decline'}
+
+    async def _ask_user(self, questions):
+        """Ask Codex's questions in a question bubble, answering each by its
+        id. Unanswered on stop."""
+        answers = await self.ask_question({'questions': [
+            {'question': q['question'], 'header': q['header'], 'options': q.get('options') or []}
+            for q in questions
+        ]})
+        return {'answers': {
+            q['id']: {'answers': [answers[q['question']]]}
+            for q in questions if answers.get(q['question'])
+        }}

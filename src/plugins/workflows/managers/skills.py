@@ -5,7 +5,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from plugins.workflows.utils.acp import acp_agents, agent_of, scope_of
+from plugins.workflows.members.base import acp_agents, agent_of, scope_of
 from utils import sql
 from utils.filesystem import get_application_path
 from utils.helpers import BaseManager
@@ -255,29 +255,6 @@ class SkillsManager(BaseManager):
             for row_id, n, k in rows
         )
 
-    def transfer(self, item_id, agent, move):
-        """Copy or move a skill to *agent*, keeping its scope."""
-        name, kind, config = self.db_connector.get_results(
-            "SELECT name, kind, config FROM skills WHERE id = ?", (item_id,), return_type='tuple'
-        )
-        scope = scope_of(kind)
-        new_kind = f'{scope}:{agent}' if scope else agent
-        source = self.path_for(name, kind).parent
-        target = self.path_for(name, new_kind).parent
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(source, target)
-        if move:
-            shutil.rmtree(source)
-            self.db_connector.execute(
-                "UPDATE skills SET kind = ? WHERE id = ?", (new_kind, item_id)
-            )
-        else:
-            self.db_connector.execute(
-                "INSERT INTO skills (name, kind, config) VALUES (?, ?, ?)",
-                (name, new_kind, config)
-            )
-        self.sync_to_disk()
-
     def delete(self, key, where_field='id'):
         row = self.db_connector.get_results(
             f"SELECT name, kind FROM `{self.table_name}` WHERE `{where_field}` = ?", (key,),
@@ -289,6 +266,29 @@ class SkillsManager(BaseManager):
             if path and path.parent.exists():
                 shutil.rmtree(path.parent)
             self.sync_to_disk()
+
+    def rename(self, id, name):
+        old_name, kind = self.db_connector.get_results(
+            "SELECT name, kind FROM skills WHERE id = ?", (id,), return_type='tuple')
+        slug = self._slug(name)
+        if not slug:
+            raise ValueError('Invalid name. Use letters, numbers, spaces, hyphens or underscores.')
+        if slug == self._slug(old_name):
+            return
+        if self.exists(slug, kind, exclude_id=id):
+            raise ValueError('A skill with that name already exists.')
+        description, body = self.read(old_name, kind)
+        old_path = self.path_for(old_name, kind)
+        if old_path and old_path.parent.exists():
+            # Copy + delete instead of rename: on some filesystems (e.g.
+            # vboxsf) files inside a just-renamed directory transiently
+            # raise ENOENT, breaking the write below.
+            shutil.copytree(old_path.parent, self.path_for(slug, kind).parent)
+            shutil.rmtree(old_path.parent)
+        super().rename(id, slug)
+        # Rewrite SKILL.md so the frontmatter `name:` matches the new slug.
+        self.write(slug, kind, description, body)
+        self.sync_to_disk()
 
     def add(self, name, **kwargs):
         item_id = super().add(name, **kwargs)

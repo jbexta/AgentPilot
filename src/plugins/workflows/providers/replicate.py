@@ -2,16 +2,14 @@
 import json
 import asyncio
 import os
-from typing import Any
 
 from PySide6.QtWidgets import QMessageBox
 import aiohttp
 import replicate
 
-from gui import system
 from utils.reset import reset_table
 from utils import sql
-from utils.helpers import display_message, network_connected, convert_model_json_to_obj
+from utils.helpers import display_message
 from utils.media import get_media_type_from_ext
 from utils.helpers import set_module_type
 from plugins.workflows.managers.providers import Provider
@@ -19,21 +17,10 @@ from plugins.workflows.managers.providers import Provider
 
 @set_module_type(module_type='Providers')
 class ReplicateProvider(Provider):
-    def __init__(self, parent):
-        super().__init__(parent=parent)
+    API_NAME = 'replicate'
 
     def get_model_parameters(self, model_obj, incl_api_data=True):
         raise NotImplementedError("Not implemented")
-
-    def _get_api_key(self):
-        """Retrieve and resolve the Replicate API key from DB."""
-        api_key = sql.get_scalar(
-            "SELECT api_key FROM apis "
-            "WHERE LOWER(name) = 'replicate'"
-        )
-        if api_key and api_key.startswith('$'):
-            api_key = os.environ.get(api_key[1:], '')
-        return api_key
 
     async def run_model(self, model_obj, **kwargs):
         """Submit a Replicate model request and return prediction_id.
@@ -45,18 +32,10 @@ class ReplicateProvider(Provider):
         Returns:
             Generator yielding JSON string with prediction_id
         """
-        model_obj = convert_model_json_to_obj(model_obj)
-        model_s_params = system.manager.models.get_model(model_obj)
-        model_obj['model_params'] = {**model_obj.get('model_params', {}), **model_s_params}
-        model_name = model_obj['_model_name']
-
-        api_key = model_obj['model_params'].get('api_key')
+        model_name, api_key, arguments = self._prepare_model(model_obj)
         if not api_key or api_key == 'NA':
             raise ValueError("REPLICATE_API_KEY environment variable not set")
         os.environ['REPLICATE_API_TOKEN'] = api_key
-
-        arguments = {k: v for k, v in model_obj.get('model_params', {}).items()
-                     if k not in ['api_key', 'api_base']}
 
         def extract_url(v):
             if not isinstance(v, str):
@@ -87,17 +66,7 @@ class ReplicateProvider(Provider):
                 model=model_name,
                 input=arguments
             )
-        prediction_id = prediction.id
-
-        def prediction_id_generator():
-            yield json.dumps({
-                'request_id': prediction_id,
-                'model_name': model_name,
-                'provider': 'replicate',
-                'status': 'queued'
-            })
-
-        return prediction_id_generator()
+        return self._queued('replicate', prediction.id, model_name)
 
     async def get_request_status(self, model_name, request_id):
         """Return normalized status dict for a queued prediction.

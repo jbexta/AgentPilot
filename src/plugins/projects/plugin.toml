@@ -5,4 +5,5 @@ description = "Project manager: project types, web stacks, services and git/GitH
 requires = ["files", "tasks"]
 
 [dependencies]
-aiohttp = { version = "3.13.0", import = "aiohttp" }
+aiohttp      = { version = "3.14.5", import = "aiohttp" }
+cryptography = { version = "46.0.7", import = "cryptography" }

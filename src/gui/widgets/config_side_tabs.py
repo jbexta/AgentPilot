@@ -1,4 +1,4 @@
-from PySide6.QtWidgets import QWidget, QFrame, QSplitter, QLabel
+from PySide6.QtWidgets import QWidget, QSplitter, QLabel
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
 from typing_extensions import override
@@ -34,6 +34,7 @@ class CollapsibleSection(QWidget):
             size=16,
             colorize=True,
         )
+        self.toggle_btn.setProperty('class', 'plain-button')
         self.toggle_btn.clicked.connect(self.toggle)
 
         self.title_label = QWidget()
@@ -58,7 +59,7 @@ class CollapsibleSection(QWidget):
         self.layout.addWidget(self.content_container)
 
         # Make header clickable
-        self.header.mousePressEvent = lambda e: self.toggle()
+        self.header.mousePressEvent = lambda e: self.toggle() if e.button() == Qt.LeftButton else e.ignore()
 
     def toggle(self):
         """Toggle the expanded/collapsed state."""
@@ -181,18 +182,3 @@ class ConfigSideTabs(ConfigWidget):
             sub = page.get_agent_visualisation(refs) if hasattr(page, 'get_agent_visualisation') else ''
             parts.append(f"{header}\n{indent(sub, '    ')}" if sub else header)
         return '\n'.join(parts)
-
-    def expand_all(self):
-        """Expand all sections."""
-        for section in self.sections.values():
-            section.set_expanded(True)
-
-    def collapse_all(self):
-        """Collapse all sections."""
-        for section in self.sections.values():
-            section.set_expanded(False)
-
-    def set_section_expanded(self, section_name, expanded):
-        """Set the expanded state of a specific section."""
-        if section_name in self.sections:
-            self.sections[section_name].set_expanded(expanded)

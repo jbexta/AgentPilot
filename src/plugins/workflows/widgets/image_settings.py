@@ -21,7 +21,7 @@ class ImageSettings(MediaSettings):
                     'text': 'URL',
                     'key': 'url',
                     'type': str,
-                    'placeholder_text': 'Enter image URL...',
+                    'placeholder': 'Enter image URL...',
                     'label_position': None,
                     'stretch_x': True,
                     'default': '',

@@ -4,6 +4,27 @@ from gui.gui_utils.icon_button import IconButton
 
 
 class FilePicker(QWidget):
+    option_schema = [
+        {
+            'text': 'Mode',
+            'key': 'f_mode',
+            'type': ('open', 'save', 'directory'),
+            'default': 'open',
+        },
+        {
+            'text': 'File filter',
+            'key': 'f_file_filter',
+            'type': str,
+            'default': 'All Files (*)',
+        },
+        {
+            'text': 'Placeholder text',
+            'key': 'f_placeholder',
+            'type': str,
+            'default': 'Select or enter path...',
+        },
+    ]
+
     def __init__(self, parent, **kwargs):
         super().__init__(parent)
         self.parent = parent
@@ -24,6 +45,7 @@ class FilePicker(QWidget):
         
         # Create browse button
         self.browse_button = IconButton(self, icon_path=':/resources/icon-folder.png')
+        self.browse_button.setProperty('class', 'plain-button')
         self.browse_button.setMaximumWidth(60)
         self.browse_button.clicked.connect(self.browse_path)
         

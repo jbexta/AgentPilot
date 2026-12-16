@@ -1,0 +1,8 @@
+[plugin]
+name = "ebay"
+version = "0.1.0"
+description = "Search eBay, watch auctions and snipe them with a last-second bid."
+requires = ["workflows"]
+
+[dependencies]
+aiohttp = { version = "3.14.5", import = "aiohttp" }

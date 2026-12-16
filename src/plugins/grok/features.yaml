@@ -1,0 +1,9 @@
+desc: Runs xAI Grok Build as a coding agent member over ACP with `grok agent stdio`.
+Grok member:
+  desc: A coding agent member that runs Grok in a working dir.
+  model and effort:
+    desc: After the session opens, its model and reasoning effort are set from
+      the member's Model and Effort, when given.
+Grok settings:
+  desc: The settings of a Grok member, like Codex's, with Model (empty for the
+    Grok default) and Effort (switched on separately) in the chat bar.

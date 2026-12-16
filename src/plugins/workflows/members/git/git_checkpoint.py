@@ -1,6 +1,10 @@
+import logging
+
 from plugins.workflows.members import Member
-from plugins.workflows.utils.git_checkpoints import checkpoint_ref, save_checkpoint, snapshot
+from plugins.workflows.utils.git import checkpoint_ref, save_checkpoint, snapshot
 from utils.helpers import set_module_type
+
+logger = logging.getLogger(__name__)
 
 
 @set_module_type(module_type='Members', settings='git_checkpoint_settings')
@@ -22,7 +26,8 @@ class GitCheckpoint(Member):
         name = await self.format_config_value('checkpoint_name', '{{ project_name }}_snapshot')
         expire = (await self.format_config_value('expire', '30 days')).strip()
         exclude = await self.format_config_value('exclude', '*.db')
+        logger.info('Git checkpoint %s in %s', name, cwd)
         current = await snapshot(cwd, self.config.get('include_untracked', True), exclude)
         await save_checkpoint(cwd, checkpoint_ref(name), current, expire)
-        self.workflow.save_message(self.default_role, current, self.full_member_id())
+        self.save_output(self.default_role, current)
         yield self.default_role, current

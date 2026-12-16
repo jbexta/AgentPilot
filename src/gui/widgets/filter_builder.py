@@ -137,6 +137,7 @@ class FilterRow(QWidget):
         self.value = QLineEdit()
         self.choice = QComboBox()
         remove_button = QPushButton('×')
+        remove_button.setProperty('class', 'icon-button')
         remove_button.clicked.connect(lambda: builder.remove_row(self))
 
         self.column.setCurrentText(f.get('column', ''))

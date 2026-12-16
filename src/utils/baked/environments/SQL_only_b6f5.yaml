@@ -1,0 +1,19 @@
+uuid: b6f5c628-548f-4f9c-afa3-876e51d051cd
+name: SQL only
+config:
+  environment_type: safe_integrated
+  docker.ports.data: []
+  docker.volumes.data: []
+  docker.env_vars.data: []
+  safe.imports:
+  - math
+  - json
+  - re
+  - datetime
+  - statistics
+  - collections
+  - random
+  safe.methods:
+  - sql.execute
+  - sql.get_results
+  - sql.get_scalar

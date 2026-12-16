@@ -6,6 +6,7 @@ from PySide6.QtGui import QColor, QSyntaxHighlighter, QTextCharFormat
 
 class PythonHighlighter(QSyntaxHighlighter):
     associated_extensions = ['py']
+    sticky_scope = r'^\s*(?:async\s+def|def|class)\b'
     
     def __init__(self, parent=None, workflow_settings=None):
         super().__init__(parent)

@@ -1,6 +1,5 @@
 <RCC version="1.0">
     <qresource prefix="/">
-        <file>lang/es.qm</file>
         <file>resources/close.png</file>
         <file>resources/dna.png</file>
         <file>resources/icon-agent-group.png</file>

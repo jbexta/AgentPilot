@@ -159,13 +159,13 @@ class _FileBackedFields(ConfigFields):
             safe_key = convert_to_safe_case(
                 param_dict.get('key', param_dict['text'].lower())
             )
-            path = self.FIELD_PATHS.get(safe_key)
-            if not path:
+            field_path = self.FIELD_PATHS.get(safe_key)
+            if not field_path:
                 continue
 
             toggle = getattr(self, f'{safe_key}_tgl', None)
             if toggle is not None and not toggle.isChecked():
-                _prune_empty(data, path)
+                _prune_empty(data, field_path)
                 continue
 
             widget = getattr(self, f'{safe_key}_wgt', None)
@@ -174,9 +174,9 @@ class _FileBackedFields(ConfigFields):
             value = widget.get_value()
 
             if isinstance(value, str) and value == '':
-                _prune_empty(data, path)
+                _prune_empty(data, field_path)
             else:
-                _set_nested(data, path, value)
+                _set_nested(data, field_path, value)
 
         try:
             save_file(path, data)
@@ -256,12 +256,12 @@ class CCSettings_General(_FileBackedFields):
     FIELD_PATHS = {
         'model': ('model',),
         'theme': ('theme',),
-        'autoupdates': ('autoUpdates',),
-        'includecoauthoredby': ('includeCoAuthoredBy',),
-        'cleanupperioddays': ('cleanupPeriodDays',),
-        'alwaysthinkingenabled': ('alwaysThinkingEnabled',),
-        'effortlevel': ('effortLevel',),
-        'outputstyle': ('outputStyle',),
+        'autoUpdates': ('autoUpdates',),
+        'includeCoAuthoredBy': ('includeCoAuthoredBy',),
+        'cleanupPeriodDays': ('cleanupPeriodDays',),
+        'alwaysThinkingEnabled': ('alwaysThinkingEnabled',),
+        'effortLevel': ('effortLevel',),
+        'outputStyle': ('outputStyle',),
     }
 
     def __init__(self, parent):
@@ -343,8 +343,8 @@ class CCSettings_Permissions(ConfigJoined):
 
     class Scalars(_FileBackedFields):
         FIELD_PATHS = {
-            'defaultmode': ('permissions', 'defaultMode'),
-            'disablebypasspermissionsmode': (
+            'defaultMode': ('permissions', 'defaultMode'),
+            'disableBypassPermissionsMode': (
                 'permissions', 'disableBypassPermissionsMode'),
         }
 
@@ -533,13 +533,13 @@ class CCSettings_Advanced(ConfigJoined):
 
     class Scalars(_FileBackedFields):
         FIELD_PATHS = {
-            'apikeyhelper': ('apiKeyHelper',),
-            'enableallprojectmcpservers': (
+            'apiKeyHelper': ('apiKeyHelper',),
+            'enableAllProjectMcpServers': (
                 'enableAllProjectMcpServers',),
-            'forceloginmethod': ('forceLoginMethod',),
-            'statusline_type': ('statusLine', 'type'),
-            'statusline_command': ('statusLine', 'command'),
-            'statusline_padding': ('statusLine', 'padding'),
+            'forceLoginMethod': ('forceLoginMethod',),
+            'statusLine_type': ('statusLine', 'type'),
+            'statusLine_command': ('statusLine', 'command'),
+            'statusLine_padding': ('statusLine', 'padding'),
         }
 
         def __init__(self, parent):

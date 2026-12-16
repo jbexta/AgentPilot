@@ -1,0 +1,19 @@
+uuid: 8f2f404b-297b-48d2-93e3-e761119cedae
+name: Hooks
+config:
+  environment_type: safe_integrated
+  docker.ports.data: []
+  docker.volumes.data: []
+  docker.env_vars.data: []
+  safe.imports:
+  - math
+  - json
+  - re
+  - datetime
+  - statistics
+  - collections
+  - random
+  safe.methods:
+  - system.manager.projects.apply_code_changes
+  - system.manager.tasks.notify_caller_soon
+  - workflow.context_id

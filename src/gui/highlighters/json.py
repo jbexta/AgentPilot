@@ -4,6 +4,7 @@ from PySide6.QtGui import QColor, QSyntaxHighlighter, QTextCharFormat
 
 class JsonHighlighter(QSyntaxHighlighter):
     associated_extensions = ['json', 'jsonc', 'jsonl', 'json5']
+    sticky_scope = r'[\[{]\s*$'
     
     def __init__(self, parent=None, workflow_settings=None):
         super().__init__(parent)

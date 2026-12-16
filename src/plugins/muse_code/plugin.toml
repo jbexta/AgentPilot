@@ -1,0 +1,5 @@
+[plugin]
+name = "muse_code"
+version = "0.1.0"
+description = "Meta Muse Code agent member, run over ACP with muse acp."
+requires = ["workflows"]

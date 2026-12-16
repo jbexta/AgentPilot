@@ -44,7 +44,7 @@
     "Effort": "Pastangos",
     "Max budget": "Maks. biudžetas",
     "Stop the turn once it costs this many USD.": "Sustabdyti ėjimą, kai jis kainuoja tiek USD.",
-    "Force subscription login": "Priverstinis prisijungimas prenumerata",
+    "Use subscription login": "Priverstinis prisijungimas prenumerata",
     "Ignore API keys and bill your own Claude subscription login instead.": "Ignoruoti API raktus ir vietoj to apmokestinti savo Claude prenumeratą.",
     "Verbatim prompts": "Pažodinės užklausos",
     "Send prompts as written: no @path file expansion or slash commands.": "Siųsti užklausas taip, kaip parašyta: be @kelias failų išskleidimo ir be pasvirojo brūkšnio komandų.",

@@ -1,12 +1,14 @@
 import json
 import os
 import shutil
+from pathlib import Path
 
-from utils import sql
+from utils import module_cipher, sql
 from packaging import version
 
+from utils.filesystem import get_application_path
 from utils.reset import ensure_system_folders
-from utils.sql import ensure_column_in_tables
+from utils.sql import UUID_DEFAULT, drop_column_in_tables, ensure_column_in_tables
 
 
 class SQLUpgrade:
@@ -22,29 +24,33 @@ class SQLUpgrade:
         }
 
     def upgrade(self, current_version):
-        # make a copy of the current data.db
-        db_path = sql.get_db_path()
-        copy_to_path = db_path + '.copy'
-        if os.path.isfile(copy_to_path):
-            os.remove(copy_to_path)
-        shutil.copyfile(db_path, copy_to_path)
+        import sqlite3
+        from contextlib import closing
+        from core.connectors.sqlite import close_connection, get_connection, sql_thread_lock
 
-        # run the upgrade scripts
-        with sql.write_to_copy():
-            for ver, run_script in self.versions.items():
-                ver = version.parse(ver)
-                if current_version < ver:
-                    run_script()
-                    current_version = ver
+        from tempfile import TemporaryDirectory
 
-        # rename the original with .old
-        old_filepath = db_path
-        while os.path.isfile(old_filepath):
-            old_filepath += '.old'
-        os.rename(db_path, old_filepath)
+        path = sql.get_db_path()
+        with sql_thread_lock, TemporaryDirectory(dir=os.path.dirname(os.path.abspath(path))) as directory:
+            copy = os.path.join(directory, 'data.db.copy' if os.path.basename(path) == 'data.db' else 'upgrade.db')
+            snapshot = os.path.join(directory, 'original.db')
+            with closing(sqlite3.connect(snapshot)) as target:
+                get_connection(path).backup(target)
+            shutil.copyfile(snapshot, copy)
+            try:
+                with sql.write_to_file(copy, exact=True):
+                    for ver, run_script in self.versions.items():
+                        if current_version < version.parse(ver):
+                            run_script()
+            finally:
+                close_connection(copy)
 
-        # rename the copy to the original
-        os.rename(copy_to_path, db_path)
+            close_connection(path)
+            old = path + '.old'
+            while os.path.exists(old):
+                old += '.old'
+            os.replace(snapshot, old)
+            os.replace(copy, path)
 
     def v0_6_0(self):
         # for all workflow configs (`contexts`, `entities`, `blocks`, `tools`)
@@ -86,15 +92,6 @@ class SQLUpgrade:
         )
         ensure_column_in_tables(
             tables=[
-                'modules',
-            ],
-            column_name='locked',
-            column_type='INTEGER',
-            default_value="0",
-            not_null=True,
-        )
-        ensure_column_in_tables(
-            tables=[
                 'models',
             ],
             column_name='metadata',
@@ -125,15 +122,27 @@ class SQLUpgrade:
             ],
             column_name='uuid',
             column_type='TEXT',
-            default_value="""(
-                lower(hex(randomblob(4))) || '-' ||
-                lower(hex(randomblob(2))) || '-' ||
-                '4' || substr(lower(hex(randomblob(2))), 2) || '-' ||
-                substr('89ab', abs(random()) % 4 + 1, 1) || substr(lower(hex(randomblob(2))), 2) || '-' ||
-                lower(hex(randomblob(6)))
-            )""",
+            default_value=UUID_DEFAULT,
             not_null=True,
         )
+        ensure_column_in_tables(
+            tables=[
+                'environments',
+            ],
+            column_name='uuid',
+            column_type='TEXT',
+            default_value=UUID_DEFAULT,
+            unique=True,
+        )
+        for column_name in ('cwd', 'worktree'):
+            ensure_column_in_tables(
+                tables=[
+                    'contexts',
+                ],
+                column_name=column_name,
+                column_type='TEXT',
+                default_value="NULL",
+            )
         # ensure_column_in_tables(
         #     tables=[
         #         'modules',
@@ -183,23 +192,17 @@ class SQLUpgrade:
         #         (ta_config,),
         #     )
 
-        sql.execute("""
+        sql.execute(f"""
             CREATE TABLE IF NOT EXISTS "skills" (
                 "id"        INTEGER,
                 "name"      TEXT NOT NULL,
                 "kind"      TEXT NOT NULL DEFAULT '',
-                "config"    TEXT NOT NULL DEFAULT '{}',
+                "config"    TEXT NOT NULL DEFAULT '{{}}',
                 "folder_id" INTEGER DEFAULT NULL,
                 "ordr"      INTEGER DEFAULT 0,
                 "pinned"    INTEGER DEFAULT 0,
-                "metadata"  TEXT DEFAULT '{}',
-                "uuid"      TEXT DEFAULT (
-                    lower(hex(randomblob(4))) || '-' ||
-                    lower(hex(randomblob(2))) || '-' ||
-                    '4' || substr(lower(hex(randomblob(2))), 2) || '-' ||
-                    substr('89ab', abs(random()) % 4 + 1, 1) || substr(lower(hex(randomblob(2))), 2) || '-' ||
-                    lower(hex(randomblob(6)))
-                ) UNIQUE,
+                "metadata"  TEXT DEFAULT '{{}}',
+                "uuid"      TEXT DEFAULT {UUID_DEFAULT} UNIQUE,
                 "baked"     INTEGER NOT NULL DEFAULT 0,
                 "parent_id" INTEGER DEFAULT NULL,
                 PRIMARY KEY("id" AUTOINCREMENT)
@@ -219,53 +222,42 @@ class SQLUpgrade:
             )
         """)
 
-        sql.execute("""
+        sql.execute(f"""
             CREATE TABLE IF NOT EXISTS "tasks" (
                 "id"        INTEGER,
-                "uuid"      TEXT DEFAULT (
-                    lower(hex(randomblob(4))) || '-' ||
-                    lower(hex(randomblob(2))) || '-' ||
-                    '4' || substr(lower(hex(randomblob(2))), 2) || '-' ||
-                    substr('89ab', abs(random()) % 4 + 1, 1) || substr(lower(hex(randomblob(2))), 2) || '-' ||
-                    lower(hex(randomblob(6)))
-                ) UNIQUE,
+                "uuid"      TEXT DEFAULT {UUID_DEFAULT} UNIQUE,
                 "name"      TEXT NOT NULL DEFAULT '',
                 "kind"      TEXT NOT NULL DEFAULT '',
-                "config"    TEXT NOT NULL DEFAULT '{}',
-                "metadata"  TEXT NOT NULL DEFAULT '{}',
+                "config"    TEXT NOT NULL DEFAULT '{{}}',
+                "metadata"  TEXT NOT NULL DEFAULT '{{}}',
                 "parent_id" INTEGER DEFAULT NULL,
                 "folder_id" INTEGER DEFAULT NULL,
                 "pinned"    INTEGER DEFAULT 0,
                 "baked"     INTEGER DEFAULT 0,
                 "ordr"      INTEGER DEFAULT 0,
-                "status"    TEXT NOT NULL DEFAULT 'TODO',
+                "status"    TEXT NOT NULL DEFAULT 'IDLE',
+                "unix"      INTEGER NOT NULL DEFAULT (CAST(strftime('%s', 'now') AS INTEGER)),
                 PRIMARY KEY("id" AUTOINCREMENT)
             )
         """)
 
-        sql.execute("""
+        sql.execute(f"""
             CREATE TABLE IF NOT EXISTS "plans" (
                 "id"        INTEGER,
                 "name"      TEXT NOT NULL,
                 "kind"      TEXT NOT NULL DEFAULT '',
-                "config"    TEXT NOT NULL DEFAULT '{}',
+                "config"    TEXT NOT NULL DEFAULT '{{}}',
                 "folder_id" INTEGER DEFAULT NULL,
                 "ordr"      INTEGER DEFAULT 0,
                 "pinned"    INTEGER DEFAULT 0,
-                "metadata"  TEXT DEFAULT '{}',
-                "uuid"      TEXT DEFAULT (
-                    lower(hex(randomblob(4))) || '-' ||
-                    lower(hex(randomblob(2))) || '-' ||
-                    '4' || substr(lower(hex(randomblob(2))), 2) || '-' ||
-                    substr('89ab', abs(random()) % 4 + 1, 1) || substr(lower(hex(randomblob(2))), 2) || '-' ||
-                    lower(hex(randomblob(6)))
-                ) UNIQUE,
+                "metadata"  TEXT DEFAULT '{{}}',
+                "uuid"      TEXT DEFAULT {UUID_DEFAULT} UNIQUE,
                 PRIMARY KEY("id" AUTOINCREMENT)
             )
         """)
 
+        sql.execute("DELETE FROM settings WHERE field = 'enhancement_blocks'")
         for field, value in (
-            ('enhancement_blocks', '{}'),
             ('window_size', '{}'),
             ('page_path', '{}'),
             ('page_editor', 'null'),
@@ -283,23 +275,17 @@ class SQLUpgrade:
             "SELECT sql FROM sqlite_master WHERE type='table' AND name='blocks'"
         ) or ''
         if "DEFAULT 'USER'" in blocks_sql:
-            sql.execute("""
+            sql.execute(f"""
                 CREATE TABLE "blocks_new" (
                     "id"        INTEGER,
                     "name"      TEXT NOT NULL,
                     "kind"      TEXT NOT NULL DEFAULT '',
-                    "config"    TEXT NOT NULL DEFAULT '{}',
+                    "config"    TEXT NOT NULL DEFAULT '{{}}',
                     "folder_id" INTEGER DEFAULT NULL,
                     "ordr"      INTEGER DEFAULT 0,
                     "pinned"    INTEGER DEFAULT 0,
-                    "metadata"  TEXT DEFAULT '{}',
-                    "uuid"      TEXT DEFAULT (
-                        lower(hex(randomblob(4))) || '-' ||
-                        lower(hex(randomblob(2))) || '-' ||
-                        '4' || substr(lower(hex(randomblob(2))), 2) || '-' ||
-                        substr('89ab', abs(random()) % 4 + 1, 1) || substr(lower(hex(randomblob(2))), 2) || '-' ||
-                        lower(hex(randomblob(6)))
-                    ) UNIQUE,
+                    "metadata"  TEXT DEFAULT '{{}}',
+                    "uuid"      TEXT DEFAULT {UUID_DEFAULT} UNIQUE,
                     "baked"     INTEGER NOT NULL DEFAULT 0,
                     "parent_id" INTEGER DEFAULT NULL,
                     PRIMARY KEY("id" AUTOINCREMENT)
@@ -316,6 +302,7 @@ class SQLUpgrade:
             sql.execute("ALTER TABLE blocks_new RENAME TO blocks")
 
         sql.execute("DELETE FROM folders WHERE type = 'blocks' AND locked = 1")
+        drop_column_in_tables(['folders', 'modules'], 'locked')
 
         sql.execute("""
             CREATE INDEX IF NOT EXISTS idx_contexts_messages_context_id
@@ -334,6 +321,74 @@ class SQLUpgrade:
                 kind,
                 provider_plugin
             )""")
+
+        # claude_tool* roles -> agent_tool*, with normalised payloads
+        claude_tool = "role = 'claude_tool' AND json_valid(msg)"
+        name = "json_extract(msg, '$.name')"
+        file_path = "json_extract(msg, '$.input.file_path')"
+        sql.execute(f"""
+            UPDATE contexts_messages SET msg = json_set(msg, '$.diff', json_object(
+                'path', {file_path},
+                'old_text', COALESCE(json_extract(msg, '$.input.old_string'), ''),
+                'new_text', COALESCE(json_extract(msg, '$.input.new_string'), '')))
+            WHERE {claude_tool} AND {name} = 'Edit'""")
+        sql.execute(f"""
+            UPDATE contexts_messages SET msg = json_set(msg, '$.diff', json_object(
+                'path', {file_path},
+                'old_text', '',
+                'new_text', COALESCE(json_extract(msg, '$.input.content'), '')))
+            WHERE {claude_tool} AND {name} = 'Write'""")
+        sql.execute(f"""
+            UPDATE contexts_messages SET msg = json_set(msg,
+                '$.kind', CASE {name}
+                    WHEN 'Edit' THEN 'edit' WHEN 'Write' THEN 'edit'
+                    WHEN 'MultiEdit' THEN 'edit' WHEN 'NotebookEdit' THEN 'edit'
+                    WHEN 'Read' THEN 'read'
+                    WHEN 'Glob' THEN 'search' WHEN 'Grep' THEN 'search'
+                    WHEN 'Bash' THEN 'execute'
+                    WHEN 'WebFetch' THEN 'fetch' WHEN 'WebSearch' THEN 'fetch'
+                    ELSE 'other' END,
+                '$.paths', json(CASE
+                    WHEN COALESCE({file_path}, json_extract(msg, '$.input.notebook_path')) IS NULL THEN '[]'
+                    ELSE json_array(COALESCE({file_path}, json_extract(msg, '$.input.notebook_path'))) END))
+            WHERE {claude_tool}""")
+        sql.execute("UPDATE contexts_messages SET role = 'agent_tool' WHERE role = 'claude_tool'")
+        sql.execute("UPDATE contexts_messages SET role = 'agent_tool_result' WHERE role = 'claude_tool_result'")
+        sql.execute("""
+            DELETE FROM modules
+            WHERE name IN ('claude_tool', 'claude_tool_result')
+              AND folder_id IN (SELECT id FROM folders WHERE type = 'modules' AND LOWER(name) = 'bubbles')""")
+        sql.execute("""
+            DELETE FROM modules
+            WHERE name = 'claude_context'
+              AND folder_id IN (SELECT id FROM folders WHERE type = 'modules' AND LOWER(name) = 'widgets')""")
+
+        # Skills and plans belong to an agent: kinds '' -> 'Claude',
+        # 'PROJECT:9' -> 'PROJECT:9:Claude', and app_skills/skills ->
+        # app_skills/Claude/skills
+        for table in ('skills', 'plans'):
+            sql.execute(f"UPDATE {table} SET kind = 'Claude' WHERE kind = ''")
+            sql.execute(f"""
+                UPDATE {table} SET kind = kind || ':Claude'
+                WHERE kind LIKE 'PROJECT:%' AND kind NOT LIKE 'PROJECT:%:%'""")
+        skills_root = Path(get_application_path()) / 'app_skills'
+        if (os.path.basename(sql.get_db_path()) in ('data.db', 'data.db.copy') and (skills_root / 'skills').is_dir()
+                and not (skills_root / 'Claude' / 'skills').exists()):
+            (skills_root / 'Claude').mkdir(exist_ok=True)
+            shutil.move(skills_root / 'skills', skills_root / 'Claude' / 'skills')
+            if (skills_root / '.claude-plugin').is_dir():
+                shutil.move(skills_root / '.claude-plugin', skills_root / 'Claude' / '.claude-plugin')
+            manifest = skills_root / 'mirrors.json'
+            if manifest.exists():
+                mirrors = json.loads(manifest.read_text(encoding='utf-8'))
+                manifest.write_text(json.dumps(
+                    {k if '/' in k else f'Claude/{k}': v for k, v in mirrors.items()},
+                    indent=2), encoding='utf-8')
+
+        module_cipher.encrypt_unbaked_modules()
+        if module_cipher.get_key() is not None:
+            for table in module_cipher.ENCRYPTED_TABLES:
+                module_cipher.encrypt_plaintext_rows(table)
 
         # app config
         sql.execute("""

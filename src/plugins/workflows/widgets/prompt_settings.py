@@ -12,7 +12,7 @@ class PromptSettings(ConfigFields):
                 'popup_params': True,
                 'model_kind': 'CHAT',
                 'label_position': None,
-                'default': 'default',
+                'default': '',
             },
             {
                 'text': 'Data',

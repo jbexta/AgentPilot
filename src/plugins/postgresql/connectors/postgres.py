@@ -7,7 +7,7 @@ import psycopg2
 import psycopg2.pool
 from psycopg2 import Error, InterfaceError, DatabaseError, OperationalError
 import logging
-from typing import Optional, Union, List, Dict, Any
+from typing import Optional
 from contextlib import contextmanager
 
 logger = logging.getLogger(__name__)
@@ -61,7 +61,7 @@ class PostgresConnector:
             return True
         except (Error, DatabaseError, OperationalError) as e:
             logger.error(
-                f"Failed to initialize connection pool: {e}"
+                "Failed to initialize connection pool (%s)", type(e).__name__
             )
             return False
 
@@ -71,6 +71,7 @@ class PostgresConnector:
         logic."""
         connection = None
         for attempt in range(self._max_retries):
+            acquired = False
             try:
                 with self._lock:
                     if not self._init_pool():
@@ -80,6 +81,7 @@ class PostgresConnector:
                     connection = self._pool.getconn()
 
                 connection.autocommit = True
+                acquired = True
                 yield connection
                 return
 
@@ -89,7 +91,7 @@ class PostgresConnector:
                 OperationalError,
             ) as e:
                 logger.warning(
-                    f"Connection attempt {attempt + 1} failed: {e}"
+                    "Connection attempt %s failed (%s)", attempt + 1, type(e).__name__
                 )
                 if connection:
                     try:
@@ -101,6 +103,8 @@ class PostgresConnector:
                         pass
                     connection = None
 
+                if acquired:
+                    raise
                 if attempt < self._max_retries - 1:
                     time.sleep(
                         self._retry_delay * (2 ** attempt)
@@ -157,10 +161,7 @@ class PostgresConnector:
                 return cursor.rowcount
 
             except (Error, DatabaseError, OperationalError) as e:
-                logger.error(
-                    f"Query execution error: {e}\n"
-                    f"Query: {query}\nParams: {params}"
-                )
+                logger.error("PostgreSQL operation failed (%s)", type(e).__name__)
                 raise
             finally:
                 if cursor:
@@ -230,10 +231,7 @@ class PostgresConnector:
                 return ret_val
 
             except (Error, DatabaseError, OperationalError) as e:
-                logger.error(
-                    f"Query execution error: {e}\n"
-                    f"Query: {query}\nParams: {params}"
-                )
+                logger.error("PostgreSQL operation failed (%s)", type(e).__name__)
                 raise
             finally:
                 if cursor:
@@ -285,10 +283,7 @@ class PostgresConnector:
                     )
 
             except (Error, DatabaseError, OperationalError) as e:
-                logger.error(
-                    f"Query execution error: {e}\n"
-                    f"Query: {query}\nParams: {params}"
-                )
+                logger.error("PostgreSQL operation failed (%s)", type(e).__name__)
                 raise
             finally:
                 if cursor:

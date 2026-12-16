@@ -44,7 +44,7 @@
     "Effort": "Усилие",
     "Max budget": "Макс. бюджет",
     "Stop the turn once it costs this many USD.": "Остановить ход, когда его стоимость достигнет этой суммы в USD.",
-    "Force subscription login": "Принудительный вход по подписке",
+    "Use subscription login": "Принудительный вход по подписке",
     "Ignore API keys and bill your own Claude subscription login instead.": "Игнорировать ключи API и списывать оплату с вашей подписки Claude.",
     "Verbatim prompts": "Дословные промпты",
     "Send prompts as written: no @path file expansion or slash commands.": "Отправлять промпты как написано: без раскрытия файлов @путь и без слеш-команд.",

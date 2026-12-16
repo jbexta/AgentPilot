@@ -1,14 +1,11 @@
-import asyncio
 import json
 
-from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QMessageBox
 
 from gui import system
 from utils import sql
 from utils.helpers import display_message
 from gui.widgets.config_db_tree import ConfigDBTree
-from gui.widgets.config_fields import ConfigFields
 from plugins.workflows.widgets.workflow_settings import WorkflowSettings
 
 
@@ -70,19 +67,15 @@ class Page_Contacts(ConfigDBTree):
                     'icon_path': ':/resources/icon-call.png',
                     'target': self.call_contact,
                 },
-                {
-                    'text': 'Call options',
-                    'icon_path': ':/resources/icon-call-as.png',
-                    'target': self.call_options,
-                },
             ],
         )
         self.splitter.setSizes([400, 1000])
 
-    def on_context_menu(self, menu):
-        menu.addSeparator()
-        menu.addAction('Call').triggered.connect(self.call_contact)
-        menu.addAction('Call options').triggered.connect(self.call_options)
+    def context_menu_items(self):
+        return [
+            {'type': 'separator'},
+            {'text': 'Call', 'target': self.call_contact},
+        ]
 
     def selected_contact(self):
         """Returns (name, phone_number) of the selected contact, or None."""
@@ -112,55 +105,8 @@ class Page_Contacts(ConfigDBTree):
             display_message(f'{name} has no phone number', icon=QMessageBox.Warning)
             return
         telephony = self.telephony()
-        if telephony:
+        if telephony is not None:
             telephony.start_call(phone_number)
-
-    def call_options(self):
-        if self.telephony():
-            self.call_options_dialog = self.CallOptions(parent=self)
-            self.call_options_dialog.show()
-
-    class CallOptions(ConfigFields):
-        """Saved in the telephony state and used by every Call."""
-        def __init__(self, parent):
-            super().__init__(parent=parent)
-            self.propagate_config = False
-            self.setWindowFlags(Qt.Dialog)
-            self.setWindowTitle('Call options')
-            self.setMinimumWidth(350)
-            self.auto_label_width = True
-            self.schema = [
-                {
-                    'text': 'Call from',
-                    'type': 'combo',
-                    'items': [],
-                    'width': 200,
-                    'default': '',
-                    'tooltip': 'The numbers the provider account owns or has verified.',
-                },
-                {
-                    'text': 'Live Agent',
-                    'key': 'call_agent',
-                    'type': 'entity',
-                    'entity_table': 'entities',
-                    'default': '',
-                },
-            ]
-            self.build_schema()
-            self.load_config()
-            self.load()
-            asyncio.ensure_future(self.load_caller_ids())
-
-        def load_config(self, json_config=None):
-            super().load_config(system.manager.telephony.state())
-
-        def save_config(self):
-            system.manager.telephony.save_state(**self.get_config())
-
-        async def load_caller_ids(self):
-            self.call_from_wgt.items = await system.manager.telephony.caller_ids()
-            self.call_from_wgt.load()
-            self.load()
 
     class Contact_Config_Widget(WorkflowSettings):
         def __init__(self, parent):

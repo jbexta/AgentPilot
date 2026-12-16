@@ -44,7 +44,7 @@
     "Effort": "Effort",
     "Max budget": "Max budget",
     "Stop the turn once it costs this many USD.": "Stop the turn once e don cost this much USD.",
-    "Force subscription login": "Force subscription login",
+    "Use subscription login": "Use subscription login",
     "Ignore API keys and bill your own Claude subscription login instead.": "No look API key, make e charge your own Claude subscription instead.",
     "Verbatim prompts": "Prompt as e dey",
     "Send prompts as written: no @path file expansion or slash commands.": "Send prompt exactly as you write am: no @path file expansion, no slash command.",

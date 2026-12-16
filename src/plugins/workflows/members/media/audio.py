@@ -9,8 +9,3 @@ class Audio(MediaMember):
     default_avatar = ':/resources/icon-audio.png'
     default_name = 'Audio'
     OUTPUT = 'AUDIO'
-
-    async def receive(self):
-        """Audio yields its content instead of SKIP."""
-        msg_content = await self._process_media()
-        yield 'audio', msg_content

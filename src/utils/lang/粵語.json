@@ -44,7 +44,7 @@
     "Effort": "投入程度",
     "Max budget": "最高預算",
     "Stop the turn once it costs this many USD.": "呢個回合用到咁多 USD 就停。",
-    "Force subscription login": "強制用訂閱登入",
+    "Use subscription login": "強制用訂閱登入",
     "Ignore API keys and bill your own Claude subscription login instead.": "唔理 API 金鑰，改為收費到你自己嘅 Claude 訂閱。",
     "Verbatim prompts": "原文提示",
     "Send prompts as written: no @path file expansion or slash commands.": "照原文發送提示：唔會展開 @路徑 檔案，亦唔會執行斜線指令。",

@@ -5,9 +5,6 @@ class HTML(BaseLanguage):
     file_extension = "html"
     name = "HTML"
 
-    def __init__(self):
-        super().__init__()
-
     def run(self, code):
         # Assistant should know what's going on
         yield {

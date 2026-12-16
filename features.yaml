@@ -1,0 +1,276 @@
+Main:
+  desc: ''
+  launch():
+    desc: Starts the app on a qasync event loop. If another instance is already running,
+      it warns and offers to kill it (test runs skip this check, as they use their
+      own database). On quit it saves running chats, stops the daemons and bounds
+      the shutdown so a stuck task can't hang it.
+  bootstrap():
+    desc: Loads the baked items (YAML files in the baked dirs) into the database through
+      each table's manager, keeping their folders and re-linking parent items by uuid.
+      Runs on startup when not frozen, and always for the test and demo databases.
+      Can also be run from the System page.
+  check_db():
+    desc: On startup and after reloading modules, checks whether the database is older
+      than the app and asks to upgrade it. Declining, or an upgrade error, exits the
+      app.
+  patch_db():
+    desc: Called on startup after the database check, to patch the database. Currently
+      does nothing.
+  check_tos():
+    desc: Shows the Terms of Use dialog until it's accepted. Declining exits the app.
+  reset_application():
+    desc: After confirmation, backs up the database to `data.db.backup[N]`, then resets
+      it and the config, keeping the user's tables. Optionally bootstraps baked items
+      and resets models and the TOS. Forced resets skip the confirmation and backup,
+      and refuse to touch the main `data.db`.
+  reload_modules():
+    desc: ' Reloads changed module files and rebuilds the GUI in place, keeping the
+      selected pages. Modules whose file was deleted are removed from the registry
+      and database. Rebuilt managers take over their old instance. Also re-applies
+      the stylesheet and re-checks the database version. Available to agents as the
+      `reload_modules` tool, which resumes the chat afterwards.'
+  restart_app():
+    desc: Quits and relaunches the app in a fresh process, saving the page editor
+      state first. Available to agents and from the System page.
+  resume_running_chats():
+    desc: Chats still running when the app quits are saved, and resumed on the next
+      startup when 'Resume chats on startup' is on.
+  run_demo():
+    desc: Copies the database to a disposable `demo_data.db`, resets it, stops the
+      daemons and runs the scripted demo with an overlay that can stop it. Afterwards
+      the real database is restored and the demo copy deleted.
+  run_tests():
+    desc: Copies the database to a disposable `test_data.db`, resets it and runs the
+      in-app test suite behind an overlay. `--only name ...` limits the run to those
+      suites and pages. Afterwards the real database is restored, or with `AP_RUN_TESTS`
+      the app exits with the result code.
+  page_editor:
+    desc: The 'Edit' item of the top-right menu opens a frameless editor beside the
+      window, holding the app's own Application project (features, tests, chats).
+      It can collapse to chat only, has a reload modules button, and its geometry
+      and pages are restored on the next startup.
+  window:
+    desc: A frameless, resizable, translucent window placed at the bottom right of
+      the screen. Its size is remembered, it can stay on top, and files dropped on
+      it are attached to the chat input.
+  Agent tools:
+    view_ui():
+      desc: Describes the visible UI as text for an agent, numbering each widget with
+        tools (`wN`) and listing those tools.
+    read_console():
+      desc: Returns the last lines of the app's console log.
+    dump_stacks():
+      desc: Returns the current stack of every thread and pending asyncio task, to
+        find what a hang is waiting on.
+Managers:
+  modules:
+    desc: Holds a controller per module type. Each loads the type's modules from the
+      source tree and plugin folders, then any modules that only exist in the database
+      (when importing db modules is allowed), skipping disabled ones. Modules can
+      be baked to a `.py` file and looked up by type and name.
+  config:
+    desc: The app config, a dict stored in the `app_config` setting. Setting or deleting
+      a key saves it straight away.
+  daemons:
+    desc: Discovers daemon modules, and starts, stops, restarts or cancels them as
+      asyncio tasks. Keeps tracking running daemons when it's rebuilt by a module
+      reload.
+  secrets:
+    desc: Secrets are kept in the OS keyring and only named in the `secrets` table.
+      Plugins declare the secrets they need. A secret missing from the keyring falls
+      back to the environment variable of the same name. Old API keys can be migrated
+      into secrets.
+Connectors:
+  execute():
+    desc: Runs a write query and returns the last row id. Queries share one connection
+      per database file, reopened if the file was replaced, and are serialised by
+      a lock so threads can use them.
+  execute_many():
+    desc: Runs a list of queries in a single transaction, so bulk writes don't freeze
+      the app.
+  get_scalar():
+    desc: Returns the first column of the first row, the whole row (`tuple`), or the
+      value parsed as JSON. None when there is no row.
+  get_results():
+    desc: Returns all rows, or the first column (`list`), the first two columns as
+      a dict (`dict`), the first row keyed by column (`hdict`) or the first row (`tuple`),
+      optionally with the column names. Callable params are called first.
+  define_table():
+    desc: Creates a table with the standard columns (id, uuid, name, kind, config,
+      metadata, parent, folder, pinned, baked, order) plus any relation columns, unless
+      it already exists.
+GUI:
+  Pages:
+    Settings:
+      desc: A page holding every settings page, in a preferred order, plus any 'any'
+        page that isn't pinned to the sidebar. Edits save to the app config.
+    System:
+      desc: 'General settings: language, always on top, multi-window, importing db
+        modules, auto-bake, dev mode and voice input. Below them, tabs for Workflows (resuming
+        chats, auto speed, auto-run tools and code, default models, auto titles), Tasks
+        (default task entity, task template) and Projects (default project directory
+        and entity). In dev mode, has buttons to reset or restart the app, bootstrap baked modules
+        or entities, create a blank database, scrape new models, and run
+        the demo or tests.'
+      auto title toggle:
+        desc: Turning auto titles off hides the title model and prompt fields, and
+          the toggle saves to the config.
+      auto run toggles:
+        desc: The auto-run tools and auto-run code fields each have a toggle. Turning
+          one off hides the field and removes its key from the config.
+    Display:
+      desc: Theme and display settings (colours, widget style, scrollbars, corner
+        radius, font, bubble options, window margin). The current settings
+        can be saved as a named theme, and themes picked from tiles or deleted.
+      theme tiles match themes table:
+        desc: There is one tile per row of the themes table, in the same order. No
+          tile is selected when the display settings match none of them.
+      switching themes:
+        desc: Picking a theme applies its values to the display fields and selects
+          its tile.
+    Modules:
+      desc: A tree of every module, by type folder. Modules can be added, edited,
+        enabled or disabled, baked to a `.py` file or unbaked. Disabling a module
+        rebuilds the pages.
+    Daemons:
+      desc: Lists the daemon modules found on disk with their source and live status,
+        refreshed every 2 seconds. Daemons can be started, stopped, and enabled or
+        disabled.
+      daemon rows match disk:
+        desc: There is one row per daemon found on disk, each with a known status.
+      selecting daemon rows:
+        desc: Clicking a daemon's row selects it.
+    Secrets:
+      desc: Lists the secrets declared by plugins, grouped by plugin, with a description
+        and a masked value that's read from and written to the keyring.
+    Icons:
+      desc: Browses the icon resources with thumbnails. An icon can be replaced with
+        another file, and the resource file is rebuilt and re-registered whenever
+        the folder changes.
+    Snake:
+      desc: A game of snake.
+  Widgets:
+    ConfigWidget:
+      desc: The base of all config widgets. Loads its config from its root, builds
+        and loads its UI, and propagates edits up to the widget that saves them, when
+        `propagate_config` allows it.
+    ConfigFields:
+      desc: Builds a form from a schema, creating a field widget per entry and binding
+        its value to the config key. Supports label positions, rows of fields and
+        buttons.
+    ConfigJoined:
+      desc: Lays out several config widgets vertically or horizontally and merges
+        their configs. Horizontal layouts use a splitter that can be flipped.
+    ConfigTabs:
+      desc: Shows config widgets as tabs.
+    ConfigPages:
+      desc: Shows config widgets as pages with a sidebar of buttons. Pages needing
+        attention are dotted. Agents can switch pages with the `switch_page` tool.
+    ConfigSideTabs:
+      desc: A vertical stack of collapsible, resizable sections.
+    ConfigTree:
+      desc: A tree of items with a config panel for the selected one, with add, delete
+        and folder buttons.
+    ConfigDBTree:
+      desc: A tree of database rows with folders, nesting, kind groups and a config
+        panel that saves to the row. Items can be added, renamed, duplicated, deleted,
+        pinned, dragged between folders, searched, and baked or unbaked. Agents can
+        select, rename and move items and manage folders.
+      add item:
+        desc: The Add button asks for a name, then inserts a row with it into the
+          table and shows it in the tree.
+      select item:
+        desc: Clicking an item selects its row and loads it into the config panel.
+      add and delete folder:
+        desc: The New Folder button asks for a name and adds the folder. The Delete
+          button removes the selected folder after confirmation.
+      delete item:
+        desc: The Delete button removes the selected item's row from the table and
+          the tree after confirmation.
+    ConfigJsonTree:
+      desc: A tree editing a list of JSON objects in the config.
+    ConfigJsonDBTree:
+      desc: A tree of JSON objects stored in a database row.
+    ConfigExtTree:
+      desc: A tree whose rows are fetched in the background from an external source.
+    ConfigTable:
+      desc: A table view of rows, keeping custom row colours when selected.
+    FilterBuilder:
+      desc: Rows of `[column] [operator] [value]` filters, combined with AND.
+    CollectionsWidget:
+      desc: A tree for organising media assets into collections. Media items can be
+        dragged out as files.
+  Fields:
+    Text:
+      desc: Single or multi-line text. The multi-line editor has syntax highlighting,
+        XML and Python folding, indenting, and suggests blocks while typing inside
+        `{{ }}`. Opted-in fields, like the Text member's, can generate or modify text
+        from the right-click menu with the `enhance_text` block.
+    Combo:
+      desc: A dropdown of fixed items or the results of a query, with a filter box.
+        Can allow new values.
+    Boolean:
+      desc: A toggle switch, or a checkbox.
+    Integer:
+      desc: A number box, or a slider with optional labels, fill and snapping.
+    Float:
+      desc: A decimal number box with min, max and step.
+    List:
+      desc: A list of fields of one type. Items can be added, removed and dragged
+        to reorder, within min and max counts.
+    ColorPicker:
+      desc: A button showing a colour that opens a colour picker.
+    Font:
+      desc: A dropdown of the system fonts.
+    FilePicker:
+      desc: A path with a button to browse for a file to open or save, or a folder.
+    Image:
+      desc: An image preview that opens image settings in a popup.
+    MediaUpload:
+      desc: A URL or local file for media input. Small files are inlined as data URIs,
+        larger ones uploaded to the provider in the background. Inside a studio it
+        can reference a timeline clip as the source.
+    Model:
+      desc: Picks a model from the models table, with the model's own options shown
+        below it.
+    Entity:
+      desc: Picks an agent, block or tool from the library dialog, and opens the picked
+        item in its page.
+    Module:
+      desc: A dropdown of the modules of a type.
+    Venv:
+      desc: A dropdown of the Python virtual environments, with a button to delete
+        one.
+    Secret:
+      desc: A masked input that reads and writes a secret in the keyring. Its config
+        value is only the secret's name.
+    Button:
+      desc: An icon button that calls a target.
+    ButtonToggle:
+      desc: An icon button that toggles on and off.
+    PopupButton:
+      desc: A button that opens a member's config in a popup.
+    ConditionPopupButton:
+      desc: A button that opens a condition editor in a popup.
+    InputSource:
+      desc: Picks the output, or a key of it, that a workflow connection takes from
+        its source member.
+    InputTarget:
+      desc: Picks what a workflow connection feeds into on its target member.
+    MemberTypeMenu:
+      desc: A menu to change a workflow member's type, or replace it with a saved
+        item from the library.
+    ProjectTypeMenu:
+      desc: A menu to pick a project's type.
+    PresetMenu:
+      desc: A menu to save the current config as a named preset, or apply or delete
+        one.
+  Media previews:
+    Image:
+      desc: Shows an image file scaled to fit, or an error when it can't be loaded.
+    Audio:
+      desc: Shows an audio file's name with a play button.
+Plugins:
+  desc: Folders under `src/plugins` that bundle related modules. Each plugin keeps
+    its own features in a `features.yaml` in its folder.

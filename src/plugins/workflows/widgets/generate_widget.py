@@ -8,7 +8,7 @@ from PySide6.QtWidgets import QSizePolicy
 from gui import system
 from gui.widgets.config_fields import ConfigFields
 from gui.gui_utils.helpers import find_workflow_widget
-from plugins.workflows.utils.gens import get_gen_manager, resolve_gen_key
+from plugins.workflows.managers.gens import resolve_gen_key
 
 
 class GenerateWidget(ConfigFields):
@@ -21,7 +21,7 @@ class GenerateWidget(ConfigFields):
     def __init__(self, parent):
         super().__init__(parent=parent, add_stretch_to_end=False)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
-        get_gen_manager().changed.connect(self._refresh_busy)
+        system.manager.gens.signals.changed.connect(self._refresh_busy)
         self.schema = [
             {
                 'text': 'Generate',
@@ -84,13 +84,13 @@ class GenerateWidget(ConfigFields):
         multi_preview = self._find_multi_preview()
         if multi_preview and self.collapse_preview_wgt.isChecked():
             self.collapse_preview_wgt.setChecked(False)
-        get_gen_manager().generate(self)
+        system.manager.gens.generate(self)
 
     def _refresh_busy(self):
         if not hasattr(self, 'generate_wgt'):
             return
         key, _ = resolve_gen_key(self)
-        self.generate_wgt.setEnabled(not get_gen_manager().is_running(key))
+        self.generate_wgt.setEnabled(not system.manager.gens.is_running(key))
 
     def load(self):
         super().load()

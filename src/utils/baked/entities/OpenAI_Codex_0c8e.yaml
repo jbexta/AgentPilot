@@ -10,8 +10,8 @@ config:
     linked_id: null
     loc_x: 20
     loc_y: 64
-    width: 450
-    height: 350
+    width: 450.0
+    height: 350.0
     config:
       _TYPE: user
       name: You
@@ -19,9 +19,18 @@ config:
     linked_id: null
     loc_x: 100
     loc_y: 80
-    width: 450
-    height: 350
+    width: 450.0
+    height: 350.0
     config:
+      chat.force_subscription: true
+      chat.share_session: true
+      chat.codex_model: ''
+      chat.effort: medium
+      chat.approval_policy: never
+      chat.sandbox: workspace-write
+      chat.sys_msg: '{{ operating_in_agentpilot }}'
+      _format_block_keys:
+      - chat.sys_msg
       name: Agent
       _TYPE: codex
   inputs: []

@@ -7,20 +7,22 @@ from PySide6.QtCore import Qt
 from gui import system
 from gui.gui_utils.icon_button import IconButton
 from gui.fields.preset_menu import PresetMenu
-from plugins.workflows.widgets.workflow_settings import WorkflowSettings
 
 
 class MemberTypeMenu(IconButton):  # todo dedupe
+    option_schema = []
+
     def __init__(self, parent, **kwargs):
         super().__init__(
             parent=parent,
             icon_path=':/resources/icon-refresh.png',
-            size=24,
+            size=20,
         )
+        self.setProperty('class', 'plain-button')
         self.is_member_header = getattr(parent, 'is_member_header', True)
         self.current_value = None
-        
-        self.menu = QMenu(self)
+
+        self.menu = None
 
         # Hidden helper providing the 'Presets' submenu logic
         self.preset_menu = PresetMenu(parent=parent)
@@ -55,6 +57,7 @@ class MemberTypeMenu(IconButton):  # todo dedupe
                 member_config_widget = self.parent.parent.parent
                 member_id = getattr(member_config_widget.config_widget, 'member_id', None)
                 if member_id and member_id in workflow_settings.members_in_view:
+                    workflow_settings.members_in_view[member_id].linked_id = None
                     workflow_settings.members_in_view[member_id].member_config['_TYPE'] = value
                     if new_name:
                         workflow_settings.members_in_view[member_id].member_config['name'] = new_name
@@ -80,6 +83,7 @@ class MemberTypeMenu(IconButton):  # todo dedupe
                     return
 
                 # member_id_to_update = non_user_members[0].id # next((k for k, m in workflow_settings.members_in_view.items() if not m.member_config.get('_TYPE', 'agent') == 'user'), None)
+                workflow_settings.members_in_view[member_id_to_update].linked_id = None
                 workflow_settings.members_in_view[member_id_to_update].member_config['_TYPE'] = value
                 if new_name:
                     workflow_settings.members_in_view[member_id_to_update].member_config['name'] = new_name
@@ -88,10 +92,12 @@ class MemberTypeMenu(IconButton):  # todo dedupe
             member_proxy = self.parent.parent.parent
             draggable_member = member_proxy.parent
             workflow_settings = member_proxy.workflow_settings
+            draggable_member.linked_id = None
             draggable_member.member_config['_TYPE'] = value
             if new_name:
                 draggable_member.member_config['name'] = new_name
 
+        workflow_settings.linked_id = None
         workflow_settings.update_config()
         workflow_settings.load()
 
@@ -154,8 +160,14 @@ class MemberTypeMenu(IconButton):  # todo dedupe
 
     def on_library_selected(self, item, link=False):
         """Replace current member's config with selected library item."""
-        item_config = json.loads(
-            item.data(0, Qt.UserRole).get('config', '{}')
+        from plugins.workflows.utils.workflows import (
+            merge_config_into_workflow_config, resolve_linked_config,
+        )
+
+        item_data = item.data(0, Qt.UserRole)
+        item_config = json.loads(item_data.get('config', '{}'))
+        linked_id = (
+            f"{item_data['table']}.{item_data['id']}" if link else None
         )
 
         draggable_member = None
@@ -167,103 +179,58 @@ class MemberTypeMenu(IconButton):  # todo dedupe
             if self.is_member_header:
                 workflow_settings = self.parent.parent.parent.parent
                 member_config_widget = self.parent.parent.parent
-                member_id = getattr(
-                    member_config_widget.config_widget,
-                    'member_id', None,
-                )
-                if (member_id
-                        and member_id in workflow_settings.members_in_view):
-                    draggable_member = (
-                        workflow_settings.members_in_view[member_id]
-                    )
-                    draggable_member.member_config = item_config
             else:
-                # Workflow header — replace the entire workflow
                 workflow_settings = self.parent.parent.parent
-                from plugins.workflows.utils.workflows import merge_config_into_workflow_config
-                new_config = merge_config_into_workflow_config(item_config)
-
-                if not link:
-                    for m in new_config.get('members', []):
-                        m.pop('linked_id', None)
-
-                if link:
-                    from plugins.workflows.utils.workflows import (
-                        has_circular_link, resolve_linked_config,
+                member_config_widget = workflow_settings.parent
+                if (member_config_widget.__class__.__name__
+                        == 'MemberConfigWidget'):
+                    # Header of a nested workflow member
+                    workflow_settings = member_config_widget.parent
+                else:
+                    # Workflow header — replace the entire workflow
+                    new_config = merge_config_into_workflow_config(
+                        item_config
                     )
-                    from utils.helpers import display_message
-                    source_table = item.data(
-                        0, Qt.UserRole
-                    ).get('table')
-                    source_uuid = item.data(
-                        0, Qt.UserRole
-                    ).get('id')
-                    linked_id = (
-                        f'{source_table}.{source_uuid}'
-                        if source_table and source_uuid
-                        else None
-                    )
-                    if linked_id:
-                        if has_circular_link(linked_id):
-                            display_message(
-                                message='Cannot link: circular reference.',
-                                icon='Warning',
-                            )
-                            return
+                    if link:
                         new_config['linked_id'] = linked_id
-                workflow_settings.load_config(new_config)
-                self.current_value = item_config.get(
-                    '_TYPE', self.current_value
-                )
-                workflow_settings.load()
-                workflow_settings.update_config()
-                return
+                    workflow_settings.load_config(new_config)
+                    self.current_value = item_config.get(
+                        '_TYPE', self.current_value
+                    )
+                    workflow_settings.load()
+                    workflow_settings.update_config()
+                    return
+            member_id = getattr(
+                member_config_widget.config_widget,
+                'member_id', None,
+            )
+            draggable_member = workflow_settings.members_in_view.get(
+                member_id
+            )
         else:
             member_proxy = self.parent.parent.parent
             draggable_member = member_proxy.parent
             workflow_settings = member_proxy.workflow_settings
+
+        if draggable_member is not None:
+            if link:
+                item_config = (
+                    resolve_linked_config(linked_id) or item_config
+                )
             draggable_member.member_config = item_config
-
-        if link and draggable_member is not None:
-            from plugins.workflows.utils.workflows import has_circular_link, resolve_linked_config
-            from utils.helpers import display_message
-
-            members = item_config.get('members', [])
-            linked_id = None
-            for m in members:
-                if m.get('linked_id'):
-                    linked_id = m['linked_id']
-                    break
-            if not linked_id:
-                linked_id = item_config.get('linked_id')
-            if linked_id:
-                existing_chain = set()
-                for m_id, m in workflow_settings.members_in_view.items():
-                    if (m.linked_id
-                            and m.id != draggable_member.id):
-                        existing_chain.add(m.linked_id)
-                if has_circular_link(
-                    linked_id, existing_chain=existing_chain
-                ):
-                    display_message(
-                        message='Cannot link: circular reference.',
-                        icon='Warning',
-                    )
-                else:
-                    resolved = resolve_linked_config(linked_id)
-                    if resolved is not None:
-                        draggable_member.member_config.clear()
-                        draggable_member.member_config.update(resolved)
-                    draggable_member.linked_id = linked_id
+            draggable_member.linked_id = linked_id
 
         self.current_value = item_config.get(
             '_TYPE', self.current_value
         )
         workflow_settings.update_config()
+        workflow_settings.load_config(workflow_settings.get_config())
         workflow_settings.load()
 
     def show_menu(self):
         """Show the dropdown menu"""
+        if self.menu is None:
+            self.menu = QMenu(self)
         # clear the menu
         self.menu.clear()
 
@@ -300,7 +267,6 @@ class MemberTypeMenu(IconButton):  # todo dedupe
             for module_name, module_class in kind_modules:
                 if value_kind and module_name == self.current_value:
                     continue
-                default_name = getattr(module_class, 'default_name', module_name.capitalize())
                 workflow_insert_mode = getattr(module_class, 'workflow_insert_mode', None)
                 # if workflow_insert_mode == 'single':
                 self.menu.addAction(module_name.capitalize(), partial(

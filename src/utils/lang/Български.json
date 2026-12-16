@@ -44,7 +44,7 @@
     "Effort": "Усилие",
     "Max budget": "Макс. бюджет",
     "Stop the turn once it costs this many USD.": "Спиране на хода, щом струва толкова USD.",
-    "Force subscription login": "Принудителен вход с абонамент",
+    "Use subscription login": "Принудителен вход с абонамент",
     "Ignore API keys and bill your own Claude subscription login instead.": "Игнориране на API ключовете и таксуване на собствения ви абонамент за Claude.",
     "Verbatim prompts": "Дословни промптове",
     "Send prompts as written: no @path file expansion or slash commands.": "Изпращане на промптовете както са написани: без разгъване на файлове @път и без команди с наклонена черта.",

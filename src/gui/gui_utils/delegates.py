@@ -1,9 +1,9 @@
 from PySide6.QtCore import QSize
 from PySide6.QtGui import QColor, QIcon, QPalette, QPixmap, QTextDocument, QTextOption, Qt
-from PySide6.QtWidgets import QStyledItemDelegate, QStyleOptionViewItem, QTextEdit
+from PySide6.QtWidgets import QPlainTextEdit, QStyledItemDelegate, QStyleOptionViewItem, QTextEdit
 
 from gui.gui_utils.helpers import colorize_pixmap
-from gui.style import ACCENT_COLOR_1, TEXT_COLOR
+from gui.gui_utils.style import ACCENT_COLOR_1, TEXT_COLOR
 
 
 class WrappingDelegate(QStyledItemDelegate):
@@ -65,19 +65,35 @@ class WrappingDelegate(QStyledItemDelegate):
             return super().sizeHint(option, index)
 
 
+class MultilineDelegate(QStyledItemDelegate):
+    """Shows one line, edited in a wrapping multi-line editor."""
+    EDITOR_LINES = 6
+
+    def createEditor(self, parent, option, index):
+        return QPlainTextEdit(parent)
+
+    def setEditorData(self, editor, index):
+        editor.setPlainText(index.data(Qt.EditRole))
+
+    def setModelData(self, editor, model, index):
+        model.setData(index, editor.toPlainText(), Qt.EditRole)
+
+    def updateEditorGeometry(self, editor, option, index):
+        margins = editor.document().documentMargin() + editor.frameWidth()
+        rect = option.rect
+        rect.setHeight(int(option.fontMetrics.lineSpacing() * self.EDITOR_LINES + margins * 2))
+        editor.setGeometry(rect)
+
+
 class BakedItemDelegate(QStyledItemDelegate):
     """Custom delegate to handle styling for baked items in tree widgets"""
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.running_icon = QIcon(colorize_pixmap(QPixmap(':/resources/icon-run.png')))
 
     def initStyleOption(self, option, index):
         super().initStyleOption(option, index)
         item_data = index.data(Qt.UserRole)
         running_ids = getattr(option.widget, '_running_ids', ())
         if index.column() == 0 and isinstance(item_data, dict) and item_data.get('id') in running_ids:
-            option.icon = self.running_icon
+            option.icon = QIcon(colorize_pixmap(QPixmap(':/resources/icon-run.png')))
             option.features |= QStyleOptionViewItem.HasDecoration
 
     def paint(self, painter, option, index):
@@ -148,10 +164,6 @@ class NonSelectableItemDelegate(QStyledItemDelegate):
             # Disable selection/editing of header items by consuming the event
             return True
         return super().editorEvent(event, model, option, index)
-
-    def sizeHint(self, option, index):
-        # Call the base implementation to get the default size hint
-        return super().sizeHint(option, index)
 
 
 class AlignDelegate(QStyledItemDelegate):

@@ -97,7 +97,6 @@
             "ConfigJsonTree": "Tree whose rows are stored as a JSON list in the parent config, with inline editable cells and add/remove row buttons.",
             "ConfigJsonDBTree": "Tree that stores a JSON list of references to rows in a database table, rendering each with an icon.",
             "ConfigExtTree": "Async variant of ConfigJsonTree that fetches its rows on a worker thread and pushes them back via a Qt signal.",
-            "ConfigVoiceTree": "A read-only DB tree of TTS voices grouped by API provider.",
             "ConfigTable": "A QTableView-based config surface with a schema-driven model, editable cells, selection by id and add/delete/rename hooks.",
             "BaseTreeWidget": "Shared tree implementation providing schema-derived columns, in-cell widgets, folder branch drawing, nested-folder grouping, tooltips, multi-select by id, and drag-drop that updates folder/parent/kind in the DB.",
             "Inline widget editing mode": "An EditBar can be attached to any config widget to swap its base widget class, edit its field options, and add/delete pages — rewriting the underlying module source.",
@@ -237,13 +236,13 @@
             "ToolManager": "Stores tool definitions, converts their params into JSON call schemas, and executes a tool as a workflow returning a JSON status/output envelope.",
             "SkillsManager": "Mirrors skill rows to Anthropic-format .claude/skills/<slug>/SKILL.md files on disk, parsing and reassembling frontmatter description plus body on read/write.",
             "PlansManager": "Mirrors plan rows to markdown files on disk with slugged filenames, supporting read/write/list/delete.",
-            "EnvironmentManager": "Loads execution environments from the DB and instantiates the configured environment class (Docker, safe-integrated, or the default in-process exec).",
+            "EnvironmentManager": "Loads execution environments from the DB and instantiates the configured environment class (Docker, or safe integrated by default).",
             "VenvManager": "Discovers virtual environments under the app's venvs folder and can create, list and delete new ones via python -m venv / pyenv, cross-platform.",
             "RolesManager": "Manages message roles and their display attributes."
         },
         "Execution Environments": {
             "Docker environment": "Pulls or builds an image, ensures a named container with port mappings, volume mounts and env vars, starts/stops it, tails logs, runs code inside it and cleans up.",
-            "Safe integrated environment": "Executes Python in-process with access to the app's system managers and sql module for code that needs to drive the app itself.",
+            "Safe integrated environment": "The default. Executes Python with RestrictedPython in kept-open worker processes, limited to chosen imports and app methods, with an optional timeout and memory limit.",
             "Default environment": "Compiles and execs code inline while capturing stdout, returning the captured output as the member's result.",
             "Environment variables": "Environments can carry configured env vars applied when the environment is updated."
         },
@@ -463,43 +462,6 @@
             "Workflow execution": "Merges the artist's generation config into a workflow, runs it with kind='SLOPIFY' and the artist's info as params, and parses the JSON result.",
             "Pending tracks and polling": "Inserts placeholder rows into slopify_pending, stores the provider request id, then polls until the audio is ready — cleaning up stale rows with no request data.",
             "Track completion": "Downloads/records the finished audio file with a sanitized filename and promotes the pending row into a real queue track."
-        }
-    },
-    "Finance": {
-        "Market Data APIs": {
-            "FinanceAPI base": "Shared base class providing per-API asset/market existence lookups and last-update stamping.",
-            "BinanceAPI": "Syncs Binance assets and markets, downloads and combines historical trade ZIP archives into H5 price files, and verifies H5 trade integrity with resumable, stoppable sync loops.",
-            "CoingeckoAPI": "Syncs the CoinGecko coin list, per-coin metadata, market list and historical price series.",
-            "RevolutXAPI": "Syncs trading pairs and pulls the user's own executed trades using Ed25519-signed request headers.",
-            "TwelveDataAPI": "Async client for TwelveData covering asset lists, metadata, historical series, real-time prices, technical indicators, fundamentals and symbol search.",
-            "Finance daemon": "Background daemon that periodically drives the registered API modules' sync routines against a separate finance database.",
-            "API module controller": "Modules controller that discovers and registers finance API modules so they appear in the settings sync table."
-        },
-        "HDF5 Storage": {
-            "PriceFile": "Context-managed wrapper over an .h5 file holding trades, per-interval OHLC and per-interval indicator datasets.",
-            "Interval generation": "Rolls base trade/OHLC data up into candles for 1m through 1Y intervals, resuming from the last stored candle and reprocessing the incomplete tail.",
-            "Indicator datasets": "Generates and reads indicator series stored alongside OHLC under indicators/<interval>/<name>.",
-            "Dataset helpers": "Creation, chunked appending, first/last cell lookup, binary search by unix timestamp, timestamp normalization and H5 file introspection.",
-            "Path/naming helpers": "Sanitizes API/market names into deterministic H5 file paths."
-        },
-        "Operations": {
-            "Operation base": "Abstract streaming operation interface with an on_datapoint hook and an embedded config-fields widget.",
-            "SMA": "Simple moving average operation computed incrementally over incoming datapoints.",
-            "EMA": "Exponential moving average operation computed incrementally over incoming datapoints."
-        },
-        "UI Pages and Widgets": {
-            "Page_Finance": "Main tabbed finance page backed by a dedicated finance.db SQLite connector.",
-            "Portfolio tab": "Portfolio overview tab intended to display asset allocation as a pie chart.",
-            "Assets tab": "Asset table ordered by balance, with per-asset History (trades / deposits-withdrawals) and Chart sub-tabs.",
-            "Users tab": "Fund member table computing each user's share count from their deposits and withdrawals.",
-            "Trades tab": "Flat listing of all recorded trades with dates, exchange and sold/bought amounts.",
-            "DepWiths tab": "Deposit/withdrawal ledger with per-row asset balances at the time of the transaction.",
-            "Settings tab": "Finance settings fields plus a table of finance API modules with per-module sync buttons.",
-            "ChartWidget": "pyqtgraph candlestick chart with x-axis-only wheel zoom, auto y-scaling and indicator sub-plots driven by a PriceFile.",
-            "FundMapWidget": "Interactive graphics-view map of exchanges with a time-scrubbing slider and a holdings table.",
-            "Marriage algorithm": "Matches unmarried withdrawals to deposits at a different exchange by same asset, amount within 2% and within 24 hours, idempotently linking both rows.",
-            "H5Studio": "HDF5 studio (registered for .h5 files) with a lazy-loaded group/dataset tree, paginated dataset table viewer with slicing and cell editing, a metadata panel and a chart tab.",
-            "Asset/balance helpers": "Functions to compute total portfolio value and per-asset balances/prices at an arbitrary unix time, resolve linked assets and convert prices between assets."
         }
     },
     "Embroidery": {

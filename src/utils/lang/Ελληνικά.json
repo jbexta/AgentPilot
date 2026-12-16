@@ -44,7 +44,7 @@
     "Effort": "Προσπάθεια",
     "Max budget": "Μέγ. προϋπολογισμός",
     "Stop the turn once it costs this many USD.": "Διακοπή του γύρου μόλις κοστίσει τόσα USD.",
-    "Force subscription login": "Επιβολή σύνδεσης με συνδρομή",
+    "Use subscription login": "Επιβολή σύνδεσης με συνδρομή",
     "Ignore API keys and bill your own Claude subscription login instead.": "Παράβλεψη κλειδιών API και χρέωση της δικής σας συνδρομής Claude.",
     "Verbatim prompts": "Αυτούσια prompts",
     "Send prompts as written: no @path file expansion or slash commands.": "Αποστολή των prompts όπως γράφτηκαν: χωρίς επέκταση αρχείων @διαδρομή ή εντολές καθέτου.",

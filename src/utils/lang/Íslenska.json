@@ -44,7 +44,7 @@
     "Effort": "Fyrirhöfn",
     "Max budget": "Hámarksfjárhagur",
     "Stop the turn once it costs this many USD.": "Stöðva umferðina þegar hún kostar þetta marga USD.",
-    "Force subscription login": "Þvinga innskráningu með áskrift",
+    "Use subscription login": "Þvinga innskráningu með áskrift",
     "Ignore API keys and bill your own Claude subscription login instead.": "Hunsa API-lykla og rukka eigin Claude-áskrift í staðinn.",
     "Verbatim prompts": "Orðréttar kvaðningar",
     "Send prompts as written: no @path file expansion or slash commands.": "Senda kvaðningar eins og þær eru skrifaðar: engin @slóð-skráarútvíkkun eða skástrikaskipanir.",

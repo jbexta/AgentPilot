@@ -1,0 +1,117 @@
+desc: An AI music generator page. Artists each have a generation workflow, and
+  generated tracks are queued, played and sorted into playlists.
+Artists:
+  desc: A collapsible list of artists, with the selected artist's settings beside
+    it. Collapsing it gives the tracks the whole page.
+  add:
+    desc: Add asks for a name and creates the artist with a copy of the 'Song gen'
+      block as its generation workflow. A blank name or Cancel adds nothing.
+  song gen block missing:
+    desc: Adding an artist without the 'Song gen' block says so and adds nothing.
+  delete:
+    desc: Delete asks to confirm before deleting the selected artist. No keeps it.
+  priority:
+    desc: The Priority button, or the context menu, toggles the selected artists'
+      priority. Priority artists are shown in the accent colour.
+  insert artists:
+    desc: Insert artists offers to add a built-in list of well-known artists, skipping
+      names that already exist. Says so when all exist.
+  select:
+    desc: Selecting an artist loads its Info, Songs and Generation tabs. Configs saved
+      before the tabs existed load as the generation workflow.
+Artist settings:
+  Info:
+    desc: The avatar, name, genre and language, with Lyrical, Tone, Imagery and Musical
+      tabs of song traits. Edits are saved to the artist, and renaming updates
+      the artist list.
+  Songs:
+    desc: The artist's songs, with the selected song's lyrics beside them.
+    sync from Genius:
+      desc: Fetches the artist's most popular songs and lyrics from Genius, updating
+        songs already listed. Says when no artist is selected, it has no name, or
+        no songs were found.
+  Generation:
+    desc: The artist's generation workflow, which can be run by hand.
+    default workflow:
+      desc: Ticking Use with a block picked generates with that block instead of
+        the artist's workflow, and greys out the workflow editor.
+    manual run:
+      desc: Running the workflow by hand gives its artist info as params, and adds
+        an audio file or pending request it returns to the queue.
+Track queue:
+  desc: Every generated track, oldest first, then the ones still generating, with
+    each track's avatar, artist and duration. The playing track is marked ▶.
+  artist filter:
+    desc: Shows only one artist's tracks, and makes generation use that artist.
+  generate:
+    desc: Start generates tracks continuously until Stop, keeping no more than the
+      Concurrent number generating, counting unplayed tracks when Include unplayed
+      is ticked.
+    pick artist:
+      desc: With no artist filter, picks a random artist among the priority ones
+        and those with the fewest tracks, as the Priority ratio says.
+    no artists:
+      desc: Says so when there are no artists.
+    covers:
+      desc: As often as the Cover ratio says, the track covers a random song with
+        lyrics by another artist, leaving out live, mix, demo, acoustic and instrumental
+        versions.
+    audio file:
+      desc: A workflow that returns an audio file adds it as a track at once, and
+        plays it when nothing is playing.
+    pending request:
+      desc: A workflow that returns a request id leaves a 'Generating...' track that
+        is checked every few seconds and downloaded to the music folder when done.
+    failed request:
+      desc: A request that fails, or whose provider can't be found, says so. A failed
+        one is removed.
+    workflow error:
+      desc: A workflow error, or a result without audio, says so and removes the
+        generating track.
+    stale requests:
+      desc: Generating tracks left without a request when the page opens are removed.
+  play:
+    desc: Double-clicking a track plays it.
+  context menu:
+    desc: Right-clicking a track offers Open in studio, Open in Files, Add to Playlist
+      and Delete.
+    open in studio:
+      desc: Opens the track in the Videos page.
+    open in files:
+      desc: Opens the Files page at the track's file.
+    add to playlist:
+      desc: Lists the playlists to add the track to, or '(No playlists)'.
+    delete:
+      desc: Deletes the track, stopping it first if it's playing.
+Playlists:
+  desc: A library sidebar with All Songs first and a coloured tile for each playlist.
+  new playlist:
+    desc: The + button asks for a name and adds the playlist. A blank name or Cancel
+      adds nothing.
+  open playlist:
+    desc: Selecting a playlist shows its tracks in order, and All Songs shows the
+      queue.
+  remove track:
+    desc: Delete removes the selected track from the playlist, keeping the track.
+  delete playlist:
+    desc: Right-clicking a playlist offers Delete Playlist, which deletes it and its
+      track list. All Songs can't be deleted.
+Player:
+  desc: A bar with the now playing track, transport buttons, progress and volume.
+  play and pause:
+    desc: Play pauses or resumes the current track, or plays the first track when
+      none has played.
+  previous and next:
+    desc: Previous and Next play the track before or after the current one, if any.
+  auto advance:
+    desc: When a track ends the next one plays.
+  progress:
+    desc: The progress bar and times follow the track, and clicking or dragging it
+      seeks when released.
+  volume:
+    desc: The volume slider sets the volume, and the speaker button mutes and unmutes.
+  now playing:
+    desc: Shows the playing track's title, artist and avatar, updated when the artist
+      is edited and cleared when playback stops.
+  duration:
+    desc: A track without a known duration gets it once played.

@@ -1,0 +1,74 @@
+desc: Lets an agent see and control the computer. Adds a Computer Use tab to an
+  agent's settings, a glow on the screen edges while the agent is in control,
+  and desktop and browser controllers that carry out the agent's actions.
+Computer Use settings:
+  desc: An agent's settings have a Computer Use tab. Its fields are saved with
+    the agent's config under `computer_use.*`.
+  defaults:
+    desc: Computer use starts off, with a 3 second grace period and at most 50
+      iterations.
+  enabled:
+    desc: The Enabled switch turns computer use on or off for the agent.
+  grace period:
+    desc: The seconds to wait before each click or drag, from 0 to 10 in steps
+      of 0.5. Values above the range aren't accepted.
+  max iterations:
+    desc: The most rounds of actions per response, from 1 to 200. Values outside
+      the range aren't accepted.
+Overlay:
+  desc: While the agent controls the computer, a glow is shown along the left
+    and right edges of the screen.
+  show and hide:
+    desc: Showing it covers the primary screen with a frameless, always on top
+      window that clicks pass through. It's hidden again when the agent stops.
+  edge glow:
+    desc: Paints 40 px strips in the accent colour that fade from each edge
+      towards the centre, leaving the middle of the screen clear.
+Desktop control:
+  desc: Carries out the agent's actions on the real desktop.
+  screen scaling:
+    desc: The agent sees the screen scaled down to fit in 1280 px, and the
+      coordinates it sends are scaled back up to the real screen.
+  screenshot():
+    desc: Hides the overlay, captures the screen, shrinks it to the agent's size
+      and returns it as a base64 PNG, then shows the overlay again.
+  grace period:
+    desc: Clicks and drags wait for the grace period first, and are skipped if
+      computer use was cancelled in the meantime.
+  Esc to cancel:
+    desc: While the agent is in control, pressing Esc anywhere cancels it. The
+      listener is stopped afterwards.
+  key names:
+    desc: Key names like `Return`, `Page_Up` or `super` are translated, other
+      names are lowercased, and combos joined with `+` are pressed together.
+  typing:
+    desc: ASCII text is typed key by key. Text with other characters is typed
+      with xdotool.
+  scrolling:
+    desc: Moves to a point and scrolls up, down, left or right, three wheel
+      clicks per unit of the amount.
+  execute_action():
+    desc: Runs an action from the agent (clicks, typing, keys, scrolling, mouse
+      moves and drags) and returns a screenshot taken afterwards. A drag starts
+      at `coordinate` when it has no `start_coordinate`. Screenshot, cursor
+      position and unknown actions just take a screenshot.
+Browser control:
+  desc: Carries out the agent's actions in a Chromium window.
+  launch():
+    desc: Opens a visible Chromium window with a page of the given viewport
+      size, 1280x800 by default.
+  click ripple:
+    desc: Before a click or drag, a red ripple is shown at the point for the
+      grace period. Cancelling during it skips the click.
+  key names:
+    desc: Key names like `Return`, `Page_Up` or `super` are translated to the
+      browser's names, others are pressed as given.
+  scrolling:
+    desc: Moves to a point and scrolls up, down, left or right, 100 px per unit
+      of the amount.
+  execute_action():
+    desc: Runs an action from the agent on the page and returns a screenshot of
+      the viewport taken afterwards. Screenshot, cursor position and unknown
+      actions just take a screenshot.
+  close():
+    desc: Closes the browser and Playwright. Closing again does nothing.

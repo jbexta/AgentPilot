@@ -38,9 +38,11 @@ class Page_Icons(FileTree):
         self.watcher = QFileSystemWatcher([str(RESOURCES_DIR)], self)
         self.watcher.directoryChanged.connect(self.rebuild_timer.start)
 
-    def _add_extra_file_actions(self, menu, file_path):
-        action = menu.addAction('Replace...')
-        action.triggered.connect(lambda: self.replace_icon(file_path))
+    def _extra_file_items(self, file_path):
+        return [{
+            'text': 'Replace...',
+            'target': lambda: self.replace_icon(file_path),
+        }]
 
     def replace_icon(self, file_path):
         source, _ = QFileDialog.getOpenFileName(

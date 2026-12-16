@@ -2,7 +2,7 @@ from PySide6.QtWidgets import *
 from PySide6.QtGui import Qt, QIcon, QPixmap
 from typing_extensions import override
 
-from gui.gui_utils.helpers import colorize_pixmap, get_field_widget, safe_single_shot, set_widget_value
+from gui.gui_utils.helpers import colorize_pixmap, get_field_widget, safe_single_shot
 from utils.helpers import block_signals, display_message_box, convert_to_safe_case, try_parse_json, display_message
 
 from gui.widgets.config_tree import ConfigTree
@@ -144,11 +144,12 @@ class ConfigJsonTree(ConfigTree):
     def add_new_entry(self, row_dict, parent_item=None, icon=None):
         # from gui.util import RoleComboBox, InputSourceComboBox, InputTargetComboBox, BaseComboBox, colorize_pixmap
         with block_signals(self.tree):
-            col_values = [row_dict.get(convert_to_safe_case(col_schema.get('key', col_schema['text'].lower())), None)
+            col_values = [row_dict.get(convert_to_safe_case(col_schema.get('key', col_schema['text'].lower())),
+                                       col_schema.get('default', ''))
                           for col_schema in self.schema]
 
             parent_item = parent_item or self.tree
-            item = QTreeWidgetItem(parent_item, [str(v) for v in col_values])
+            item = QTreeWidgetItem(parent_item, ['' if v is None else str(v) for v in col_values])
             item.setData(0, Qt.UserRole + 1, dict(row_dict))
 
             if self.readonly:
@@ -172,6 +173,7 @@ class ConfigJsonTree(ConfigTree):
                         continue
 
                     item.setText(i, '')
+                    widget.setMaximumHeight(16777215)  # QWIDGETSIZE_MAX, fill the row
                     self.tree.setItemWidget(item, i, widget)
                     if val and hasattr(widget, 'set_value'):
                         with block_signals(widget):
@@ -278,6 +280,7 @@ class ConfigJsonTree(ConfigTree):
                             col_schema.get('key',
                                            col_schema['text'].lower())),
                             col_schema.get('default', ''))
+                        widget.setMaximumHeight(16777215)  # QWIDGETSIZE_MAX, fill the row
                         self.tree.setItemWidget(item, j, widget)
                         if val and hasattr(widget, 'set_value'):
                             widget.set_value(val)

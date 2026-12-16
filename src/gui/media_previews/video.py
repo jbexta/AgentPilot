@@ -94,6 +94,7 @@ class VideoPreview(QWidget):
 
         self.play_button = QPushButton("\u25b6")
         self.play_button.setFixedSize(30, 30)
+        self.play_button.setProperty('class', 'icon-button')
         self.play_button.clicked.connect(self._toggle_playback)
         layout.addWidget(self.play_button)
 

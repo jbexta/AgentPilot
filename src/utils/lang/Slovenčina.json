@@ -44,7 +44,7 @@
     "Effort": "Úsilie",
     "Max budget": "Max. rozpočet",
     "Stop the turn once it costs this many USD.": "Ukončiť ťah, keď bude stáť toľko USD.",
-    "Force subscription login": "Vynútiť prihlásenie predplatným",
+    "Use subscription login": "Vynútiť prihlásenie predplatným",
     "Ignore API keys and bill your own Claude subscription login instead.": "Ignorovať kľúče API a namiesto toho účtovať vaše vlastné predplatné Claude.",
     "Verbatim prompts": "Doslovné prompty",
     "Send prompts as written: no @path file expansion or slash commands.": "Odosielať prompty tak, ako sú napísané: bez rozbaľovania súborov @cesta a bez lomkových príkazov.",

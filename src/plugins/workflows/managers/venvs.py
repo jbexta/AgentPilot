@@ -92,18 +92,6 @@ class VenvManager(BaseManager):
             self.python_path = os.path.join(get_application_path(), "venvs", name, "bin", "python")
             self.pip_path = get_pip_path(self.path)
 
-        def install_package(self, package):
-            """
-            Installs a package into the virtual environment.
-            """
-            run_command([self.pip_path, "install", package])
-
-        def uninstall_package(self, package):
-            """
-            Uninstalls a package from the virtual environment.
-            """
-            run_command([self.pip_path, "uninstall", package])
-
         def list_packages(self):
             """
             Lists all installed packages in the virtual environment.
@@ -131,13 +119,6 @@ def get_pip_path(venv_path):
         return os.path.join(venv_path, "Scripts", "pip")
     else:
         return os.path.join(venv_path, "bin", "pip")
-
-
-def get_python_path(venv_path):
-    if platform.system() == "Windows":
-        return os.path.join(venv_path, "Scripts", "python.exe")
-    else:
-        return os.path.join(venv_path, "bin", "python")
 
 
 def run_command(command, shell=False, env=None):

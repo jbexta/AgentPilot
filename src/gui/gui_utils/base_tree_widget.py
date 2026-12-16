@@ -3,16 +3,21 @@ from collections import Counter
 
 from PySide6.QtCore import QSize
 from PySide6.QtGui import QColor, QFontMetrics, QIcon, QPalette, QPixmap, Qt
-from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QMessageBox, QPushButton, QSizePolicy, QStyle, \
+from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QMessageBox, QPushButton, QSizePolicy, \
     QTreeWidget, QTreeWidgetItem
 
-from gui.gui_utils.delegates import BakedItemDelegate, WrappingDelegate
+from gui.gui_utils.delegates import BakedItemDelegate, MultilineDelegate, WrappingDelegate
 from gui.gui_utils.frameless_resize_mixin import FramelessResizeMixin
 from gui.gui_utils.helpers import colorize_pixmap, find_main, get_field_widget
-from gui.style import TEXT_COLOR
-from plugins.workflows.utils.workflows import get_avatar_paths_from_config
+from plugins.workflows.utils.workflows import get_avatar_paths_from_config, resolve_members
 from utils import sql
 from utils.helpers import apply_alpha_to_hex, block_signals, display_message, path_to_pixmap, tr
+
+ICON_PATH_ROLE = Qt.UserRole + 100
+FOLDER_QUERY = """
+    SELECT id, name, parent_id, json_extract(config, '$.icon_path'), type, expanded, ordr
+    FROM folders WHERE `type` = ? ORDER BY pinned DESC, ordr, name
+"""
 
 
 class BaseTreeWidget(QTreeWidget):
@@ -66,7 +71,6 @@ class BaseTreeWidget(QTreeWidget):
             column_visible = header_dict.get('visible', True)
             column_width = header_dict.get('width', None)
             column_stretch = header_dict.get('stretch', None)
-            header_text = header_dict.get('text', '')
             wrap_text = header_dict.get('wrap_text', False)
 
             # # combo_widgets = ['EnvironmentComboBox', 'RoleComboBox', 'ModuleComboBox']
@@ -81,6 +85,8 @@ class BaseTreeWidget(QTreeWidget):
                 self.header().setSectionResizeMode(i, QHeaderView.Stretch)
             if wrap_text:
                 self.setItemDelegateForColumn(i, WrappingDelegate([i], self))
+            if header_dict.get('multiline', False):
+                self.setItemDelegateForColumn(i, MultilineDelegate(self))
             self.setColumnHidden(i, not column_visible)
 
         headers = ['' if header_dict.get('hide_header') else tr(header_dict.get('text', ''))
@@ -88,235 +94,215 @@ class BaseTreeWidget(QTreeWidget):
         self.setHeaderLabels(headers)
 
     def load(self, data, **kwargs):
-        folder_key = kwargs.get('folder_key', None)
         select_id = kwargs.get('select_id', None)
-        select_folder_id = kwargs.get('select_folder_id', None)
         silent_select_id = kwargs.get('silent_select_id', None)  # todo dirty
-        init_select = kwargs.get('init_select', False)
-        readonly = kwargs.get('readonly', False)
-        schema = kwargs.get('schema', [])
-        append = kwargs.get('append', False)
-        group_folders = kwargs.get('group_folders', False)
-        default_item_icon = kwargs.get('default_item_icon', None)
-        baked_ids = kwargs.get('baked_ids', [])
-        support_item_nesting = kwargs.get('support_item_nesting', False)
-        group_by_kind = kwargs.get('group_by_kind', False)
-        kind_folder_key = kwargs.get('kind_folder_key', None)
         # Store baked_ids in the tree widget for delegate access
-        self._baked_ids = baked_ids
+        self._baked_ids = kwargs.get('baked_ids', [])
 
         current_selected_id = self.get_selected_item_id()
         if not select_id and current_selected_id:
             select_id = current_selected_id
 
+        folder_key = kwargs.get('folder_key', None)
         kind = self.parent.filter_widget.get_kind() if hasattr(self.parent, 'filter_widget') else getattr(self.parent, 'kind', None)
         # kind_folders = kwargs.get('kind_folders', None)
         folder_key = folder_key.get(kind, None) if isinstance(folder_key, dict) else folder_key
-        folder_query = """
-            SELECT
-                id,
-                name,
-                parent_id,
-                json_extract(config, '$.icon_path'),
-                type,
-                expanded,
-                ordr
-            FROM folders
-            WHERE `type` = ?
-            ORDER BY locked DESC, pinned DESC, ordr, name
-        """
+        if callable(folder_key):  # todo dedupe
+            folder_key = folder_key()
         # each entry gets a trailing `kind`, empty for this page's own namespace
-        folders_data = []
-        if folder_key:
-            if callable(folder_key):  # todo dedupe
-                folder_key = folder_key()
-            folders_data = [tuple(row) + ('',) for row in sql.get_results(query=folder_query, params=(folder_key,))]
+        folders_data = self._query_folders(folder_key) if folder_key else []
 
-        kind_name_map = {}
-        if group_by_kind:
-            row_kinds = list(dict.fromkeys(row[-1] for row in data if row[-1]))
-            kind_name_map = self._resolve_kind_names(row_kinds)
-            self._kind_names = kind_name_map
-            kind_row_counts = Counter(row[-1] for row in data)
-            if kind_folder_key:
-                for row_kind in row_kinds:
-                    kind_type = kind_folder_key(row_kind)
-                    folders_data += [
-                        tuple(row) + (row_kind,)
-                        for row in sql.get_results(query=folder_query, params=(kind_type,))
-                    ]
+        kind_row_counts = None
+        if kwargs.get('group_by_kind', False):
+            kind_folders_data, kind_row_counts = self._load_kind_groups(
+                data, kwargs.get('kind_folder_key', None))
+            folders_data += kind_folders_data
 
         # a blocked scrollbar leaves the viewport unscrolled, painting rows over stale pixels
+        expanded_item_ids = {
+            item_id for item_id, item in self.items_mapping.items()
+            if item.isExpanded()
+        }
+        scroll_pos = self.verticalScrollBar().value()
+
         with block_signals(self, exclude=(self.verticalScrollBar(),)):
             self.items_mapping = {}
             self.folder_items_mapping = {}
-            if not append:
+            if not kwargs.get('append', False):
                 self.clear()
                 # `kind_folder` headers persist across `append` (paginated) loads
                 self.kind_folder_items = {}
-                # Load folders
-                dir_icon = self.style().standardIcon(QStyle.SP_DirIcon)
+                self._add_folders(folders_data)
 
-                while folders_data:
-                    for folder_row in list(folders_data):
-                        folder_id, name, parent_id, icon_path, folder_type, expanded, order, folder_kind = folder_row
-                        if parent_id is None:
-                            if folder_kind:
-                                kind_label, kind_icon = kind_name_map.get(folder_kind, (folder_kind, None))
-                                parent_item = self._get_or_create_kind_folder(
-                                    folder_kind, kind_label, kind_icon)
-                            else:
-                                parent_item = self
-                        else:
-                            parent_item = self.folder_items_mapping.get(parent_id, None)
-                            if parent_item is None:
-                                continue
-                        folder_item = QTreeWidgetItem(parent_item, [str(name), str(folder_id)])
-                        folder_item.setData(0, Qt.UserRole, 'folder')
-                        folder_item.setData(1, Qt.UserRole, folder_kind)
-
-                        use_icon_path = icon_path or ':/resources/icon-folder.png'
-                        folder_pixmap = colorize_pixmap(QPixmap(use_icon_path))
-                        folder_item.setIcon(0, QIcon(folder_pixmap))
-                        self.folder_items_mapping[folder_id] = folder_item
-
-                        folders_data.remove(folder_row)
-                        expand = (expanded == 1)
-                        folder_item.setExpanded(expand)
-
-            col_name_list = [header_dict.get('key', header_dict.get('text', '')) for header_dict in schema]
-            orphans_to_root = False
-            while data:
-                pass
-                del_lst = []
-                for r, row_data in enumerate(data):
-                    parent_item = self
-
-                    parent_id, folder_id, row_kind = None, None, None
-                    if group_by_kind:
-                        row_kind = row_data[-1]
-                        row_data = row_data[:-1]  # remove kind
-
-                    if support_item_nesting:
-                        parent_id = row_data[-1]
-                        if parent_id is not None and parent_id not in self.items_mapping and not orphans_to_root:
-                            continue
-                        parent_item = self.items_mapping.get(parent_id, self)
-                        row_data = row_data[:-1]  # remove parent_id
-
-                    if folder_key is not None:
-                        if len(col_name_list) != len(row_data) - 1:
-                            raise ValueError('BaseTreeWidget: Schema list and row_data mismatch, last column in query must be `folder_id` if `folder_key` is set')
-                        folder_id = row_data[-1]
-                        if parent_item == self:
-                            folder_item = self.folder_items_mapping.get(folder_id, self)
-                            if group_by_kind and folder_item is not self and (folder_item.data(1, Qt.UserRole) or '') != (row_kind or ''):
-                                folder_item = self  # stale folder_id from another kind group
-                            parent_item = folder_item
-                        row_data = row_data[:-1]  # remove folder_id
-
-                    if group_by_kind and row_kind and parent_item is self:
-                        kind_label, kind_icon = kind_name_map.get(row_kind, (row_kind, None))
-                        # a group holding only its namesake row would just repeat it
-                        if (kind_row_counts[row_kind] == 1 and row_kind not in self.kind_folder_items
-                                and str(row_data[0]) == str(kind_label)):
-                            parent_item = self._get_kind_folder_parent(row_kind)[0]
-                        else:
-                            parent_item = self._get_or_create_kind_folder(
-                                row_kind, kind_label, kind_icon)
-
-                    item = QTreeWidgetItem(parent_item, [str(v) for v in row_data])
-                    field_dict = {col_name_list[i]: row_data[i] for i in range(len(row_data))}
-                    item.setData(0, Qt.UserRole, field_dict)
-                    self.items_mapping[row_data[1]] = item
-                    # data_len = len(data)
-                    # data.pop(r)
-                    del_lst.append(r)
-                    # n_data_len = len(data)
-                    # if n_data_len == data_len:
-                    #     pass
-
-                    if not readonly:
-                        item.setFlags(item.flags() | Qt.ItemIsEditable)
-                    else:
-                        item.setFlags(item.flags() & ~Qt.ItemIsEditable)
-
-                    if default_item_icon:
-                        pixmap = colorize_pixmap(QPixmap(default_item_icon))
-                        item.setIcon(0, QIcon(pixmap))
-
-                    for i in range(len(row_data)):
-                        col_schema = schema[i]
-                        column_type = col_schema.get('type', str)
-                        key = col_schema.get('key', col_schema.get('text', ''))
-                        column_visible = col_schema.get('visible', True)
-
-                        if column_visible and column_type != 'text' and column_type != str:
-                            widget = get_field_widget(col_schema, parent=self)
-                            if not widget:
-                                param_type = col_schema.get('type', 'text')
-                                print(f'Widget type {param_type} not found in modules. Skipping field: {key}')
-                                continue
-                            # # point enter event to focus the cell
-                            # widget.enterEvent = lambda x: partial(self.widget_enter_event, item, i)()
-                            with block_signals(widget):
-                                if hasattr(widget, 'set_value'):
-                                    widget.set_value(row_data[i])
-                            self.setItemWidget(item, i, widget)
-
-                        image_key = col_schema.get('image_key', None)
-                        if image_key:
-                            if image_key == 'config':
-                                config_index = [i for i, d in enumerate(schema) if d.get('key', d['text']) == 'config'][0]
-                                config_dict = json.loads(row_data[config_index])
-                                image_paths_list = get_avatar_paths_from_config(config_dict)
-                            else:
-                                image_index = [i for i, d in enumerate(schema) if d.get('key', d['text']) == image_key][0]
-                                image_paths = row_data[image_index] or ''
-                                image_paths_list = image_paths.split('//##//##//') if isinstance(image_paths, str) else image_paths  # todo
-                            pixmap = path_to_pixmap(image_paths_list, diameter=25)
-                            item.setIcon(i, QIcon(pixmap))
-
-                            is_encrypted = col_schema.get('encrypt', False)
-                            if is_encrypted:
-                                pass
-                                # todo
-                for r in reversed(del_lst):
-                    data.pop(r)
-                orphans_to_root = not del_lst
-
-            if group_folders:
-                for i in range(self.topLevelItemCount()):
-                    item = self.topLevelItem(i)
-                    if item is None:
-                        continue
-                    self.group_nested_folders(item)
-                    self.delete_empty_folders(item)
-
-            self.update_tooltips()
+            self._add_rows(data, folder_key, kind_row_counts, kwargs)
+            self._restore_view(
+                expanded_item_ids, scroll_pos,
+                kwargs.get('group_folders', False))
             if silent_select_id:
                 self.select_items_by_id(silent_select_id, notify=False)
 
-        if init_select and self.topLevelItemCount() > 0:
-            if select_id and str(select_id) not in map(str, self.items_mapping):
-                select_id = None
-            if select_id:
-                self.select_items_by_id(select_id, notify=str(select_id) != str(current_selected_id))
-            elif select_folder_id:
-                # select the first item in the folder
-                folder_item = self.folder_items_mapping.get(select_folder_id)
-                if folder_item:
-                    self.setCurrentItem(folder_item)
-                    item = self.currentItem()
-                    self.scrollToItem(item)
+        self._init_select(select_id, current_selected_id, kwargs)
 
-            elif not silent_select_id:
-                self.setCurrentItem(self.topLevelItem(0))
-                item = self.currentItem()
-                self.scrollToItem(item)
+    def _query_folders(self, folder_type, kind=''):
+        return [tuple(row) + (kind,) for row in sql.get_results(query=FOLDER_QUERY, params=(folder_type,))]
+
+    def _load_kind_groups(self, data, kind_folder_key):
+        """Returns the folders of each kind in `data`, and its row counts"""
+        row_kinds = list(dict.fromkeys(row[-1] for row in data if row[-1]))
+        self._kind_names = self._resolve_kind_names(row_kinds)
+        folders_data = []
+        if kind_folder_key:
+            for row_kind in row_kinds:
+                folders_data += self._query_folders(kind_folder_key(row_kind), row_kind)
+        return folders_data, Counter(row[-1] for row in data)
+
+    def _add_folders(self, folders_data):
+        while folders_data:
+            remaining = len(folders_data)
+            for folder_row in list(folders_data):
+                folder_id, name, parent_id, icon_path, folder_type, expanded, order, folder_kind = folder_row
+                if parent_id is not None:
+                    parent_item = self.folder_items_mapping.get(parent_id, None)
+                    if parent_item is None:
+                        continue
+                elif folder_kind:
+                    parent_item = self._get_or_create_kind_folder(
+                        folder_kind, *self._kind_names.get(folder_kind, (folder_kind, None)))
+                else:
+                    parent_item = self
+                folder_item = QTreeWidgetItem(parent_item, [str(name), str(folder_id)])
+                folder_item.setData(0, Qt.UserRole, 'folder')
+                folder_item.setData(1, Qt.UserRole, folder_kind)
+
+                self.set_colorized_icon(folder_item, icon_path or ':/resources/icon-folder.png')
+                self.folder_items_mapping[folder_id] = folder_item
+
+                folders_data.remove(folder_row)
+                folder_item.setExpanded(expanded == 1)
+            if len(folders_data) == remaining:
+                break
+
+    def _add_rows(self, data, folder_key, kind_row_counts, kwargs):
+        schema = kwargs.get('schema', [])
+        col_name_list = [header_dict.get('key', header_dict.get('text', '')) for header_dict in schema]
+        group_by_kind = kwargs.get('group_by_kind', False)
+        support_item_nesting = kwargs.get('support_item_nesting', False)
+        orphans_to_root = False
+        while data:
+            del_lst = []
+            for r, row_data in enumerate(data):
+                row_data = list(row_data)  # trailing kind, parent_id, folder_id are popped off
+                row_kind = row_data.pop() if group_by_kind else None
+                parent_id = row_data.pop() if support_item_nesting else None
+                folder_id = row_data.pop() if folder_key is not None else None
+                if parent_id is not None and parent_id not in self.items_mapping and not orphans_to_root:
+                    continue
+                if folder_key is not None and len(col_name_list) != len(row_data):
+                    raise ValueError('BaseTreeWidget: Schema list and row_data mismatch, last column in query must be `folder_id` if `folder_key` is set')
+
+                parent_item = self._get_row_parent(
+                    parent_id, folder_id, row_kind, row_data[0], kind_row_counts)
+                self._build_row_item(parent_item, row_data, col_name_list, kwargs)
+                # data_len = len(data)
+                # data.pop(r)
+                del_lst.append(r)
+                # n_data_len = len(data)
+                # if n_data_len == data_len:
+                #     pass
+            for r in reversed(del_lst):
+                data.pop(r)
+            orphans_to_root = not del_lst
+
+    def _get_row_parent(self, parent_id, folder_id, row_kind, name, kind_row_counts):
+        parent_item = self.items_mapping.get(parent_id, self)
+        if parent_item is self:
+            parent_item = self.folder_items_mapping.get(folder_id, self)
+            if parent_item is not self and (parent_item.data(1, Qt.UserRole) or '') != (row_kind or ''):
+                parent_item = self  # stale folder_id from another kind group
+
+        if row_kind and parent_item is self:
+            kind_label, kind_icon = self._kind_names.get(row_kind, (row_kind, None))
+            # a group holding only its namesake row would just repeat it
+            if (kind_row_counts[row_kind] == 1 and row_kind not in self.kind_folder_items
+                    and str(name) == str(kind_label)):
+                parent_item = self._get_kind_folder_parent(row_kind)[0]
+            else:
+                parent_item = self._get_or_create_kind_folder(
+                    row_kind, kind_label, kind_icon)
+        return parent_item
+
+    def _build_row_item(self, parent_item, row_data, col_name_list, kwargs):
+        item = QTreeWidgetItem(parent_item, [str(v) for v in row_data])
+        field_dict = {col_name_list[i]: row_data[i] for i in range(len(row_data))}
+        item.setData(0, Qt.UserRole, field_dict)
+        self.items_mapping[row_data[1]] = item
+
+        flags = item.flags() & ~Qt.ItemIsEditable
+        item.setFlags(flags if kwargs.get('readonly', False) else flags | Qt.ItemIsEditable)
+
+        default_item_icon = kwargs.get('default_item_icon', None)
+        if default_item_icon:
+            self.set_colorized_icon(item, default_item_icon)
+
+        schema = kwargs.get('schema', [])
+        for i in range(len(row_data)):
+            self._set_row_column(item, i, row_data, schema)
+
+    def _set_row_column(self, item, i, row_data, schema):
+        col_schema = schema[i]
+        column_type = col_schema.get('type', str)
+        if col_schema.get('visible', True) and column_type not in ('text', str):
+            widget = get_field_widget(col_schema, parent=self)
+            if not widget:
+                key = col_schema.get('key', col_schema.get('text', ''))
+                print(f'Widget type {column_type} not found in modules. Skipping field: {key}')
+                return
+            # # point enter event to focus the cell
+            # widget.enterEvent = lambda x: partial(self.widget_enter_event, item, i)()
+            with block_signals(widget):
+                if hasattr(widget, 'set_value'):
+                    widget.set_value(row_data[i])
+            self.setItemWidget(item, i, widget)
+
+        image_key = col_schema.get('image_key', None)
+        if not image_key:
+            return
+        image_value = row_data[[n for n, d in enumerate(schema) if d.get('key', d['text']) == image_key][0]]
+        if image_key == 'config':
+            image_paths_list = get_avatar_paths_from_config(resolve_members(json.loads(image_value)))
         else:
+            image_value = image_value or ''
+            image_paths_list = image_value.split('//##//##//') if isinstance(image_value, str) else image_value  # todo
+        item.setIcon(i, QIcon(path_to_pixmap(image_paths_list, diameter=25)))
+
+    def _restore_view(self, expanded_item_ids, scroll_pos, group_folders):
+        for item_id in expanded_item_ids & self.items_mapping.keys():
+            self.items_mapping[item_id].setExpanded(True)
+
+        if group_folders:
+            for i in range(self.topLevelItemCount()):
+                item = self.topLevelItem(i)
+                if item is None:
+                    continue
+                self.group_nested_folders(item)
+                self.delete_empty_folders(item)
+
+        self.update_tooltips()
+        self.doItemsLayout()  # updates the scroll range before restoring the position
+        self.verticalScrollBar().setValue(scroll_pos)
+
+    def _init_select(self, select_id, current_selected_id, kwargs):
+        select_folder_id = kwargs.get('select_folder_id', None)
+        if not (kwargs.get('init_select', False) and self.topLevelItemCount() > 0):
             if hasattr(self.parent, 'toggle_config_widget'):
                 self.parent.toggle_config_widget(None)
+        elif select_id and str(select_id) in map(str, self.items_mapping):
+            self.select_items_by_id(select_id, notify=str(select_id) != str(current_selected_id))
+        elif select_folder_id or not kwargs.get('silent_select_id', None):
+            item = self.folder_items_mapping.get(select_folder_id) if select_folder_id else self.topLevelItem(0)
+            if item:
+                self.setCurrentItem(item)
+                self.scrollToItem(item)
 
     def widget_enter_event(self, item, column):
         self.setCurrentItem(item, column)
@@ -398,7 +384,7 @@ class BaseTreeWidget(QTreeWidget):
 
     def _resolve_kind_names(self, kinds):
         # Resolve `PREFIX:id` kind values (e.g. `PROJECT:9`, also as the parent
-        # of `PROJECT:9:Issues`) to the referenced row's name and the page icon
+        # of `PROJECT:9:Claude`) to the referenced row's name and the page icon
         # for that type -- batched.
         by_tbl = {}  # table -> {ref_id: kind}
         for k in kinds:
@@ -434,7 +420,7 @@ class BaseTreeWidget(QTreeWidget):
                 kind = id_map[ref_id]
                 kind_info_map[kind] = (name, icon_path)
                 # nest under the referenced row's own `PREFIX:id` kind, e.g. a
-                # project task's `TASK:7` under its `PROJECT:1:Issues`
+                # project task's `TASK:7` under its `PROJECT:1`
                 if row_kind and row_kind.partition(':')[2].partition(':')[0].isdigit():
                     self._kind_parents[kind] = row_kind
                     parent_kinds.append(row_kind)
@@ -445,7 +431,7 @@ class BaseTreeWidget(QTreeWidget):
     @staticmethod
     def _split_kind(kind):
         """The parent kind and the name of a nested kind: `a/b` nests under
-        `a`, and `PROJECT:9:Issues` under `PROJECT:9`."""
+        `a`, and `PROJECT:9:Claude` under `PROJECT:9`."""
         if '/' in kind:
             parent_kind, _, name = kind.rpartition('/')
             return parent_kind, name
@@ -456,7 +442,7 @@ class BaseTreeWidget(QTreeWidget):
 
     def _get_kind_folder_parent(self, kind):
         # The item a kind's folder nests under, and the folder's name there
-        # when it comes from the kind itself (`PROJECT:9:Issues` -> `Issues`).
+        # when it comes from the kind itself (`PROJECT:9:Claude` -> `Claude`).
         parent_kind = self._kind_parents.get(kind)
         name = None
         if not parent_kind:
@@ -478,8 +464,7 @@ class BaseTreeWidget(QTreeWidget):
             folder_item = QTreeWidgetItem(parent, [str(label), ''])
             folder_item.setData(0, Qt.UserRole, 'kind_folder')
             folder_item.setData(1, Qt.UserRole, kind)
-            folder_pixmap = colorize_pixmap(QPixmap(icon_path or ':/resources/icon-folder.png'))
-            folder_item.setIcon(0, QIcon(folder_pixmap))
+            self.set_colorized_icon(folder_item, icon_path or ':/resources/icon-folder.png')
             folder_item.setFlags(folder_item.flags() & ~Qt.ItemIsEditable & ~Qt.ItemIsDragEnabled)
             folder_item.setExpanded(True)
             self.kind_folder_items[kind] = folder_item
@@ -500,7 +485,18 @@ class BaseTreeWidget(QTreeWidget):
         # if is_color_field:
         #     return get_widget_value(self.itemWidget(item, column))
 
+    def set_colorized_icon(self, item, icon_path):
+        item.setData(0, ICON_PATH_ROLE, icon_path)
+        item.setIcon(0, QIcon(colorize_pixmap(QPixmap(icon_path))))
+
     def apply_stylesheet(self):
+        from gui.gui_utils.style import TEXT_COLOR
+        with block_signals(self):
+            for item in self.findItems('', Qt.MatchContains | Qt.MatchRecursive):
+                icon_path = item.data(0, ICON_PATH_ROLE)
+                if icon_path:
+                    self.set_colorized_icon(item, icon_path)
+
         palette = self.palette()
         palette.setColor(QPalette.Highlight, apply_alpha_to_hex(TEXT_COLOR, 0.05))
         palette.setColor(QPalette.HighlightedText, apply_alpha_to_hex(TEXT_COLOR, 0.80))
@@ -595,13 +591,6 @@ class BaseTreeWidget(QTreeWidget):
         if notify and hasattr(self.parent, 'on_item_selected'):
             self.parent.on_item_selected()
 
-    def get_selected_tag(self):
-        item = self.currentItem()
-        if not item:
-            return None
-        tag = item.data(0, Qt.UserRole)
-        return tag
-
     def dragMoveEvent(self, event):
         dragging_item = self.currentItem()
         target_item = self.itemAt(event.pos())
@@ -635,8 +624,11 @@ class BaseTreeWidget(QTreeWidget):
             top_distance = event.pos().y() - rect.top()
             distance = min(bottom_distance, top_distance)
 
+        target_item_parent = target_item.parent() if target_item else None
+        is_same_parent = (target_item_parent == dragging_item.parent())
+
         # only allow dropping on folders and reordering in between items
-        if can_drop or distance < 5:
+        if can_drop or (distance < 5 and not is_same_parent):
             super().dragMoveEvent(event)
         else:
             event.ignore()
@@ -656,19 +648,13 @@ class BaseTreeWidget(QTreeWidget):
             event.ignore()
             return
 
-        if dragging_type == 'folder':
-            is_locked = sql.get_scalar(f"""SELECT locked FROM folders WHERE id = ?""", (dragging_id,)) or False
-            if is_locked == 1:
-                event.ignore()
-                return
-
         move = self.parent.move_folder if dragging_type == 'folder' else self.parent.move_item
 
         if target_type == 'kind_folder':
             move(dragging_id, kind=target_item.data(1, Qt.UserRole))
             return
 
-        can_drop = dragging_item and target_item  # todo dedupe
+        can_drop = dragging_item and target_item and target_item is not dragging_item  # todo dedupe
         if can_drop:
             dragging_type = dragging_item.data(0, Qt.UserRole)
             if dragging_type == 'folder':
@@ -681,20 +667,14 @@ class BaseTreeWidget(QTreeWidget):
             rect = self.visualItemRect(target_item)
             distance = min(event.pos().y() - rect.top(), rect.bottom() - event.pos().y())
 
-        # only allow dropping on folders and reordering in between items
-        if distance < 5:
-            # REORDER AND/OR MOVE
-            dragging_item_parent = dragging_item.parent() if dragging_item else None
+        target_item_parent = target_item.parent() if target_item else None
+        is_same_parent = (target_item_parent == dragging_item.parent())
 
-            target_item_parent = target_item.parent() if target_item else None
+        # only allow dropping on folders and reordering in between items
+        if distance < 5 and not is_same_parent:
+            # MOVE
             target_item_parent_id = target_item_parent.text(1) if target_item_parent else None
             target_item_parent_type = target_item_parent.data(0, Qt.UserRole) if target_item_parent else 'folder'
-
-            is_same_parent = (target_item_parent == dragging_item_parent)  #  and dragging_type == 'folder')
-            if is_same_parent:
-                display_message('Reordering is not implemented yet', 'Error', QMessageBox.Warning)
-                event.ignore()
-                return
 
             if target_item_parent_type == 'kind_folder':
                 move(dragging_id, kind=target_item_parent.data(1, Qt.UserRole))
@@ -731,134 +711,25 @@ class BaseTreeWidget(QTreeWidget):
 
     def setItemIconButtonColumn(self, item, column, icon, func):
         btn_chat = QPushButton('')
+        btn_chat.setProperty('class', 'icon-button')
         btn_chat.setIcon(icon)
         btn_chat.setIconSize(QSize(25, 25))
         btn_chat.clicked.connect(func)
         self.setItemWidget(item, column, btn_chat)
 
-    def get_expanded_folder_ids(self):
-        expanded_ids = []
-
-        def recurse_children(item):
-            for i in range(item.childCount()):
-                child = item.child(i)
-                id = child.text(1)
-                if child.isExpanded():
-                    expanded_ids.append(id)
-                recurse_children(child)
-
-        recurse_children(self.invisibleRootItem())
-        return expanded_ids
-
-    def update_folder_parent(self, dragging_folder_id, to_folder_id):
-        sql.execute(f"UPDATE folders SET parent_id = ? WHERE id = ?", (to_folder_id, dragging_folder_id))
-        if hasattr(self.parent, 'on_edited'):
-            self.parent.on_edited()
-        self.parent.load()
-        # expand the folder
-        for i in range(self.topLevelItemCount()):
-            item = self.topLevelItem(i)
-            if item.text(1) == to_folder_id:
-                item.setExpanded(True)
-                break
-
-    def update_item_folder(self, dragging_item_id, to_folder_id):
-        parent_id_col_cnt = sql.get_scalar(f"SELECT COUNT(*) FROM pragma_table_info('{self.parent.table_name}') WHERE `name` = 'parent_id'")
-        if parent_id_col_cnt != 0:
-            sql.execute(f"UPDATE `{self.parent.table_name}` SET parent_id = NULL WHERE id = ?", (dragging_item_id,))
-        sql.execute(f"UPDATE `{self.parent.table_name}` SET folder_id = ? WHERE id = ?", (to_folder_id, dragging_item_id))
-
-        if getattr(self.parent, 'kind_folder_key', None) is not None:
-            # adopt the target folder's kind group ('' when moving to root)
-            folder_item = self.folder_items_mapping.get(int(to_folder_id)) if to_folder_id else None
-            kind = (folder_item.data(1, Qt.UserRole) if folder_item else None) or ''
-            self.set_item_kind(dragging_item_id, kind)
-
-        if hasattr(self.parent, 'on_edited'):
-            self.parent.on_edited()
-        self.parent.load()
-
-        # expand the folder
-        for i in range(self.topLevelItemCount()):
-            item = self.topLevelItem(i)
-            if item.text(1) == to_folder_id:
-                item.setExpanded(True)
-                break
-
-    def update_item_parent(self, dragging_item_id, to_item_id):
-        folder_id_col_cnt = sql.get_scalar(f"SELECT COUNT(*) FROM pragma_table_info('{self.parent.table_name}') WHERE `name` = 'folder_id'")
-        if folder_id_col_cnt != 0:
-            sql.execute(f"UPDATE `{self.parent.table_name}` SET folder_id = NULL WHERE id = ?", (dragging_item_id,))
-        sql.execute(f"UPDATE `{self.parent.table_name}` SET parent_id = ? WHERE id = ?", (to_item_id, dragging_item_id))
-        if getattr(self.parent, 'kind_folder_key', None) is not None:
-            # adopt the new parent item's kind
-            kind = sql.get_scalar(f"SELECT kind FROM `{self.parent.table_name}` WHERE id = ?", (to_item_id,)) or ''
-            self.set_item_kind(dragging_item_id, kind)
-
-        if hasattr(self.parent, 'on_edited'):
-            self.parent.on_edited()
-        self.parent.load()
-        # # expand the item parent
-        # for i in range(self.topLevelItemCount()):
-        #     item = self.topLevelItem(i)
-        #     if item.text(1) == to_item_id:
-        #         item.setExpanded(True)
-        #         break
-
-    def set_item_kind(self, item_id, kind):
-        """Set an item's kind, including all its nested subitems."""
-        table = self.parent.table_name
-        sql.execute(f"""
-            WITH RECURSIVE sub(id) AS (
-                SELECT ? UNION ALL
-                SELECT t.id FROM `{table}` t JOIN sub ON t.parent_id = sub.id
-            )
-            UPDATE `{table}` SET kind = ? WHERE id IN (SELECT id FROM sub)
-        """, (item_id, kind))
-
-    def move_to_kind_group(self, dragging_type, dragging_id, kind):
-        """Drop onto a `kind_folder` header: move the item/folder into that group, top-level."""
-        table = self.parent.table_name
-        if dragging_type == 'folder':
-            subtree = """
-                WITH RECURSIVE sub(id) AS (
-                    SELECT ? UNION ALL
-                    SELECT f.id FROM folders f JOIN sub ON f.parent_id = sub.id
-                )
-            """
-            sql.execute(subtree + "UPDATE folders SET type = ? WHERE id IN (SELECT id FROM sub)",
-                        (dragging_id, self.parent.kind_folder_key(kind)))
-            item_ids = sql.get_results(subtree + f"SELECT id FROM `{table}` WHERE folder_id IN (SELECT id FROM sub)",
-                                       (dragging_id,), return_type='list')
-            for item_id in item_ids:
-                self.set_item_kind(item_id, kind)
-            sql.execute("UPDATE folders SET parent_id = NULL WHERE id = ?", (dragging_id,))
+    def contextMenuEvent(self, event):
+        if hasattr(self.parent, 'show_context_menu'):
+            self.parent.show_context_menu()
+            event.accept()
         else:
-            self.set_item_kind(dragging_id, kind)
-            sql.execute(f"UPDATE `{table}` SET folder_id = NULL, parent_id = NULL WHERE id = ?", (dragging_id,))
-        if hasattr(self.parent, 'on_edited'):
-            self.parent.on_edited()
-        self.parent.load()
+            super().contextMenuEvent(event)
 
     def mouseReleaseEvent(self, event):
-        if event.button() == Qt.RightButton and hasattr(self.parent, 'show_context_menu'):
-            self.parent.show_context_menu()
+        if event.button() == Qt.LeftButton and self.itemAt(event.pos()) is None:
+            window = self.window()
+            if isinstance(window, FramelessResizeMixin):
+                window.mouseReleaseEvent(event)
             return
-        elif event.button() == Qt.LeftButton:
-            item = self.itemAt(event.pos())
-            if item:
-                col = self.columnAt(event.pos().x())
-                # # Check if the delegate for this column is an instance of ComboBoxDelegate
-                # delegate = self.itemDelegateForColumn(col)
-                # if isinstance(delegate, ComboBoxDelegate):
-                #     # force the item into edit mode
-                #     self.editItem(item, col)
-            else:
-                window = self.window()
-                if window and isinstance(window, FramelessResizeMixin):
-                    window.mouseReleaseEvent(event)
-                return True  # Event handled
-
         super().mouseReleaseEvent(event)
 
     def mousePressEvent(self, event):

@@ -1,10 +1,10 @@
 import json
 from abc import abstractmethod
-from PySide6.QtCore import QTimer
 from PySide6.QtGui import Qt
 from PySide6.QtWidgets import QWidget, QSizePolicy, QSplitter, QHeaderView, QLineEdit
 
 from gui import system
+from gui.gui_utils.custom_menu import CustomMenu
 from gui.gui_utils.helpers import save_table_config
 from gui.gui_utils.filter_widget import FilterWidget
 from gui.gui_utils.layouts import CVBoxLayout
@@ -131,6 +131,29 @@ class ConfigTree(ConfigWidget):
                 self.splitter.splitterMoved.connect(self.on_tree_splitter_moved)
                 if system.manager.config.get(self.tree_collapsed_key, False):
                     self.splitter.setSizes([0, 1])
+
+            self.collapsed_buttons = None
+            noun = kwargs.get('collapsed_buttons_noun')
+            if noun:
+                self.collapsed_buttons = CustomMenu(parent=self, schema=[
+                    {
+                        'text': '+',
+                        'icon_path': ':/resources/icon-new.png',
+                        'tooltip': f'New {noun}',
+                        'target': self.add_item,
+                    },
+                    {
+                        'text': '<',
+                        'icon_path': ':/resources/icon-arrow-left.png',
+                        'tooltip': f'Show {noun}s',
+                        'target': self.expand_tree,
+                    },
+                ])
+                self.collapsed_buttons.create_toolbar()
+                self.config_layout.insertWidget(0, self.collapsed_buttons)
+                self.collapsed_buttons.setVisible(
+                    system.manager.config.get(self.tree_collapsed_key, False)
+                )
         else:
             self.layout.addWidget(self.tree_container)
     
@@ -142,6 +165,10 @@ class ConfigTree(ConfigWidget):
     #     self.config_layout.insertWidget(0, self.config_widget)
     #     self.config_widget.build_schema()
 
+    def build_schema(self):
+        self.tree.build_columns_from_schema(self.schema)
+        super().build_schema()
+
     @property
     def tree_collapsed_key(self):
         return f'ui.tree_collapsed.{type(self).__name__}'
@@ -150,7 +177,13 @@ class ConfigTree(ConfigWidget):
         collapsed = self.splitter.sizes()[0] == 0
         if collapsed != system.manager.config.get(self.tree_collapsed_key, False):
             system.manager.config[self.tree_collapsed_key] = collapsed
+        if self.collapsed_buttons:
+            self.collapsed_buttons.setVisible(collapsed)
 
+    def expand_tree(self):
+        total = sum(self.splitter.sizes())
+        self.splitter.setSizes([250, total - 250])
+        self.on_tree_splitter_moved()
 
     @abstractmethod
     def load(self):
@@ -311,7 +344,7 @@ class ConfigTree(ConfigWidget):
                         'stretch_x': True,
                         'stretch_y': True,
                         'transparent': True,
-                        'placeholder_text': 'Description',
+                        'placeholder': 'Description',
                         'gen_block_folder_name': 'todo',
                         'label_position': None,
                     },

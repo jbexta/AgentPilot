@@ -9,7 +9,7 @@ import pyautogui
 from PySide6.QtCore import QEvent, QObject, QRunnable, Qt, Signal, QTimer
 from PySide6.QtWidgets import (QWidget, QGraphicsItem, QApplication, QLabel,
                                QPushButton, QTreeWidgetItemIterator,
-                               QDialogButtonBox, QMessageBox)
+                               QDialog, QDialogButtonBox, QMessageBox)
 
 from gui.gui_utils.layouts import CVBoxLayout, CHBoxLayout
 from utils import sql
@@ -17,6 +17,8 @@ from utils.helpers import convert_to_safe_case
 from plugins.workflows.utils.workflows import compute_workflow
 
 SPEED_RUN = False
+# Multiplies the speed of mouse moves and typing.
+INPUT_SPEED = 1
 MAIN_THREAD_TIMEOUT = 60
 _demo_cancelled = False
 # Esc presses sent by the harness itself (closing modals) must not cancel.
@@ -42,7 +44,14 @@ def enable_esc_cancel():
     _demo_cancelled = False
     if _esc_filter is None:
         _esc_filter = _EscCancelFilter()
-        QApplication.instance().installEventFilter(_esc_filter)
+        # On the focused widgets, not the app: an app-wide Python filter
+        # crashes PySide on QtWebEngine's internal events.
+        app = QApplication.instance()
+        for widget in (app.activeWindow(), app.focusWidget()):
+            if widget:
+                widget.installEventFilter(_esc_filter)
+        app.focusChanged.connect(
+            lambda _, new: new and new.installEventFilter(_esc_filter))
 
 
 def cancel_run():
@@ -241,8 +250,72 @@ def get_widget_coords(widget, top_left=False):
 
 
 def click_widget(widget, double=False, nb=False):
-    x, y = get_widget_coords(widget)
+    extension_button = _run_on_main(lambda: overflow_button(widget))
+    if extension_button is not None:
+        click_widget(extension_button)
+        # Outside a QMainWindow the actions that didn't fit are in a menu
+        from PySide6.QtWidgets import QMenu
+        if _run_on_main(lambda: isinstance(QApplication.activePopupWidget(), QMenu)):
+            return choose_menu_action(widget.text())
+    x, y = wait_until_clickable(widget)
     click_coords(x, y, double)
+
+
+def overflow_button(action):
+    """The extension button of the toolbar that ``action`` didn't fit in."""
+    from PySide6.QtGui import QAction
+    from PySide6.QtWidgets import QToolBar, QToolButton
+    if not isinstance(action, QAction) or not action.isVisible():
+        return None
+    for toolbar in action.associatedObjects():
+        if (isinstance(toolbar, QToolBar) and toolbar.isVisible()
+                and not toolbar.widgetForAction(action).isVisible()):
+            return toolbar.findChild(QToolButton, 'qt_toolbar_ext_button')
+    return None
+
+
+def wait_until_clickable(widget, timeout=3.0):
+    """Wait until ``widget`` is visible and is what's under its centre,
+    so a click can't land on something else, and return that point."""
+    state = {}
+
+    def clickable():
+        x, y = get_widget_coords(widget)
+        w = resolve_widget(widget)
+        if not isinstance(w, QWidget):
+            return x, y
+        for overlay in QApplication.topLevelWidgets():
+            if (isinstance(overlay, DemoOverlay) and overlay.isVisible()
+                    and overlay.geometry().contains(x, y)):
+                overlay.move_out_of_the_way()
+        under = QApplication.widgetAt(x, y)
+        hidden, parent = None, w
+        while parent is not None:
+            if parent.isHidden():
+                hidden = parent
+            parent = parent.parentWidget()
+        state.update(
+            name=type(w).__name__,
+            visible=w.isVisible(),
+            hidden=(f'{type(hidden).__name__} {hidden.objectName()!r}'
+                    if hidden is not None else 'its window'),
+            under=(f'{type(under).__name__} in {type(under.window()).__name__}'
+                   if under else
+                   f'no widget of the app at {(x, y)}, its window is at '
+                   f'{w.window().geometry().getRect()}'),
+        )
+        on_top = under is w or (under is not None and w.isAncestorOf(under))
+        return (x, y) if w.isVisible() and on_top else None
+    try:
+        return wait_until(clickable, timeout)
+    except AssertionError:
+        if not state['visible']:
+            raise AssertionError(
+                f"{state['name']} to click isn't visible, "
+                f"{state['hidden']} is hidden") from None
+        raise AssertionError(
+            f"{state['name']} to click is covered by a {state['under']}"
+        ) from None
 
 
 def hover_widget(widget):
@@ -252,29 +325,56 @@ def hover_widget(widget):
 
 def move_mouse(x, y, speed=1000):  # speed is px/s
     current_pos = pyautogui.position()
-    duration = ((x - current_pos.x) ** 2 + (y - current_pos.y) ** 2) ** 0.5 / speed
+    duration = ((x - current_pos.x) ** 2 + (y - current_pos.y) ** 2) ** 0.5 / (speed * INPUT_SPEED)
     check_alive()
     if SPEED_RUN:
         duration = 0.0
     pyautogui.moveTo(x, y, duration=duration)
 
 
+if sys.platform.startswith('linux'):
+    import Xlib.XK
+    from pyautogui import _pyautogui_x11 as _x11
+    _us_shift_character = pyautogui.isShiftCharacter
+
+    def _is_shift_character(character):
+        """Whether ``character`` needs shift on the X keyboard layout, not
+        the US one pyautogui assumes (on a UK one, '#' doesn't)."""
+        keycode = _x11.keyboardMapping.get(character)
+        unshifted = keycode and Xlib.XK.keysym_to_string(
+            _x11._display.keycode_to_keysym(keycode, 0))
+        if not unshifted or len(character) != 1 \
+                or not character.isprintable():
+            return _us_shift_character(character)
+        return unshifted != character
+
+    pyautogui.isShiftCharacter = _is_shift_character
+
+
 def type_text(text, interval=20):
     for c in text:
         check_alive()
         pyautogui.typewrite(c)
-        pyautogui.sleep(interval/1000)
+        pyautogui.sleep(interval / 1000 / INPUT_SPEED)
+
+
+_last_click = (None, 0.0)
 
 
 def click_coords(x, y, double=False):
+    global _last_click
     check_alive()
     move_mouse(x, y)
+    # Another click at the same spot this soon would make a double-click
+    if _last_click[0] == (x, y):
+        time.sleep(max(0.0, _last_click[1] + 0.5 - time.monotonic()))
     pyautogui.click(x, y)
     if double:
-        pyautogui.sleep(0.1)
+        pyautogui.sleep(0.1 / INPUT_SPEED)
         pyautogui.click(x, y)
+    _last_click = ((x, y), time.monotonic())
 
-    pyautogui.sleep(0.2)
+    pyautogui.sleep(0.2 / INPUT_SPEED)
 
 
 # def click_tree_item_cell(tree_widget, index, column, double=False, only_hover=False):
@@ -357,7 +457,7 @@ def click_tree_item_cell(tree_widget, index, column, double=False, only_hover=Fa
         move_mouse(x, y)
     else:
         click_coords(x, y, double)
-        time.sleep(0.5)
+        time.sleep(0.5 / INPUT_SPEED)
 
 
 def wait_until(condition, timeout=3.0, interval=0.05, message=None):
@@ -373,10 +473,23 @@ def wait_until(condition, timeout=3.0, interval=0.05, message=None):
         time.sleep(interval)
 
 
+def open_dialog():
+    """The open modal dialog, else the open non-modal one (see
+    ``utils.helpers.exec_non_modal``)."""
+    modal = QApplication.activeModalWidget()
+    if modal is not None:
+        return modal
+    active = QApplication.activeWindow()
+    if isinstance(active, QDialog):
+        return active
+    return next((w for w in QApplication.topLevelWidgets()
+                 if isinstance(w, QDialog) and w.isVisible()), None)
+
+
 def wait_for_modal(cls=None, timeout=3.0):
-    """Wait for a modal dialog (optionally of type ``cls``) and return it."""
+    """Wait for a dialog (optionally of type ``cls``) and return it."""
     def find():
-        dialog = QApplication.activeModalWidget()
+        dialog = open_dialog()
         if dialog is not None and (cls is None or isinstance(dialog, cls)):
             return dialog
         return None
@@ -392,7 +505,7 @@ def confirm(button=QMessageBox.Yes, timeout=3.0):
     would defer the C++ delete to the main thread and crash there.
     """
     def find_button():
-        box = QApplication.activeModalWidget()
+        box = open_dialog()
         btn = box.button(button) if isinstance(box, QMessageBox) else None
         if btn is None:
             return None
@@ -400,7 +513,7 @@ def confirm(button=QMessageBox.Yes, timeout=3.0):
         return id(box), center.x(), center.y()
     box_id, x, y = wait_until(find_button, timeout, message=f"No QMessageBox opened within {timeout}s")
     click_coords(x, y)
-    wait_until(lambda: id(QApplication.activeModalWidget()) != box_id,
+    wait_until(lambda: id(open_dialog()) != box_id,
                message="Message box did not close after clicking its button")
 
 
@@ -408,6 +521,29 @@ def press(key):
     """Press a key (pyautogui key name, e.g. 'enter', 'esc')."""
     check_alive()
     _send_key(key)
+
+
+def hotkey(*keys):
+    """Press a key combination, e.g. ``hotkey('ctrl', 'a')``."""
+    check_alive()
+    pyautogui.hotkey(*keys)
+
+
+def click_tab(tab_widget, text):
+    """Click the tab labelled ``text`` (any case) of a QTabWidget."""
+    def tab_coords():
+        bar = tab_widget.tabBar()
+        index = next(
+            (i for i in range(bar.count())
+             if bar.tabText(i).lower() == text.lower()),
+            None,
+        )
+        if index is None:
+            labels = [bar.tabText(i) for i in range(bar.count())]
+            raise AssertionError(f"No tab {text!r}; tabs are {labels}")
+        center = bar.mapToGlobal(bar.tabRect(index).center())
+        return center.x(), center.y()
+    click_coords(*_run_on_main(tab_coords))
 
 
 def _send_key(key):
@@ -418,14 +554,14 @@ def _send_key(key):
 
 
 def dismiss_modals(attempts=3):
-    """Close any open popup or modal so it can't block later tests."""
+    """Close any open popup or dialog so it can't block later tests."""
     def open_widget():
-        return QApplication.activePopupWidget() or QApplication.activeModalWidget()
+        return QApplication.activePopupWidget() or open_dialog()
     for _ in range(attempts):
         if _run_on_main(open_widget) is None:
             return
         _send_key('esc')
-        time.sleep(0.2)
+        time.sleep(0.2 / INPUT_SPEED)
     widget = _run_on_main(open_widget)
     if widget is not None:
         _run_on_main(widget.close)
@@ -519,6 +655,7 @@ class DemoOverlay(QWidget):
 
         self._drag_anchor = None
         self._user_moved = False
+        self._at_bottom = False
         self.adjustSize()
         self._reposition()
 
@@ -571,8 +708,15 @@ class DemoOverlay(QWidget):
             return
         screen = QApplication.primaryScreen().availableGeometry()
         margin = 20
-        self.move(screen.right() - self.width() - margin,
-                  screen.top() + margin)
+        y = (screen.bottom() - self.height() - margin if self._at_bottom
+             else screen.top() + margin)
+        self.move(screen.right() - self.width() - margin, y)
+
+    def move_out_of_the_way(self):
+        """Move to the other right-hand corner, off a widget to click."""
+        self._user_moved = False
+        self._at_bottom = not self._at_bottom
+        self._reposition()
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
@@ -657,7 +801,7 @@ class DemoOverlay(QWidget):
 #   "Project chats use Claude Code inside the project folder. The file
 #    tree shows what changed, and chats are grouped by the files they
 #    touched."
-#   [Block Maps tab: map the "readme" block to README.md, hover Bake]
+#   [Block Maps tab: map the "readme" block to README.md, hover Write]
 #   "Block maps keep files on disk in sync with your block library."
 #
 # 7. THE APP EDITS ITSELF
@@ -694,7 +838,7 @@ class DemoOverlay(QWidget):
 #   "Connect Telnyx or Twilio and a live voice agent can make and answer
 #    real phone calls. A webhook daemon opens a secure tunnel, so there's
 #    no server to configure."
-#   [Contacts: + "Dentist", add phone number, Call options > agent, Call]
+#   [Contacts: + "Dentist", add phone number, Call]
 #   "The agent makes the call and books the appointment. The whole
 #    conversation lands in a chat as a transcript."
 #   [Tasks: "Call the dentist" flips to done]
@@ -809,8 +953,8 @@ class DemoRunnable(QRunnable):
         self.wait_for_response(chat_widget.workflow, timeout)
 
     def wait_for_response(self, workflow, timeout=None):
-        from plugins.workflows.utils.runs import get_run_manager
-        run_manager = get_run_manager()
+        from gui import system
+        run_manager = system.manager.runs
         started = time.time()
         time.sleep(0.5)
         while workflow.responding or run_manager.is_running(workflow.context_id):
@@ -822,7 +966,7 @@ class DemoRunnable(QRunnable):
     def wait_for_modal(self, timeout=3.0):
         waited = 0.0
         while waited < timeout:
-            modal = _run_on_main(QApplication.activeModalWidget)
+            modal = _run_on_main(open_dialog)
             if modal is not None:
                 return modal
             time.sleep(0.1)
@@ -831,7 +975,7 @@ class DemoRunnable(QRunnable):
 
     def dismiss_modals(self):
         for _ in range(3):
-            if _run_on_main(QApplication.activeModalWidget) is None:
+            if _run_on_main(open_dialog) is None:
                 return
             pyautogui.press('esc')
             time.sleep(0.3)
@@ -974,11 +1118,8 @@ class DemoRunnable(QRunnable):
         #         "preview.results": []
         #     },
         check_alive()
-        with sql.write_to_file(None):
-            # None uses default path, this computes with the users database not the demo one
-            # This is so voice cache isn't erased
-            result = compute_workflow(wf_config)
-            print(text)
+        result = compute_workflow(wf_config)
+        print(text)
 
         if result:
             import json
@@ -991,13 +1132,16 @@ class DemoRunnable(QRunnable):
     def run(self):
         global _demo_cancelled
         _demo_cancelled = False
-        while not self.main.main_pages.isVisible():
-            time.sleep(0.1)
-        time.sleep(0.5)  # Let layout settle
+        self.main._demo_failed = True
         try:
+            wait_until(self.main.main_pages.isVisible, timeout=60)
+            time.sleep(0.5)
             self._run_demo()
+            self.main._demo_failed = False
         except InterruptedError:
             pass
+        except Exception:
+            traceback.print_exc()
         finally:
             if self.overlay:
                 self.overlay.finish()
@@ -1065,7 +1209,7 @@ class DemoRunnable(QRunnable):
             self.text_to_speech(blocking=True,
                 text="""You can manage projects from this page, these are different workspaces, with their own files, chats, and block mappings.""")
             self.text_to_speech(blocking=True,
-                text="""This Application project is a special project that points to the actual running source code of Agent Pilot itself.""")
+                text="""This Agent Pilot project is a special project that points to the actual running source code of Agent Pilot itself.""")
             self.text_to_speech(blocking=True,
                 text="""When this project is modified, the application will instantly reload the source code, allowing you to see changes reflected instantly without restarting.""")
             self.text_to_speech(blocking=True,
@@ -1479,9 +1623,9 @@ class DemoRunnable(QRunnable):
             self.sleep(2)
 
             self.text_to_speech(blocking=False,
-                text="""You'll notice there's already an Application project here. This is a special project that points to the actual running source code of Agent Pilot itself."""
+                text="""You'll notice there's already an Agent Pilot project here. This is a special project that points to the actual running source code of Agent Pilot itself."""
             )
-            click_tree_item_cell(page_projects.tree, 'Application', 'name')
+            click_tree_item_cell(page_projects.tree, 'Agent Pilot', 'name')
             self.sleep(2)
 
             self.text_to_speech(blocking=True,
@@ -1508,7 +1652,8 @@ class DemoRunnable(QRunnable):
             project_bottom_tabs = project_widget.widgets[2]
 
             self.text_to_speech(blocking=False,
-                text="""Down here we have tabs for Chat, Skills, Blocks, Plans and Block Maps. Let's look at the Chat tab first."""
+                text="""Down here we have tabs for Chat, Skills, Blocks and Block Maps. Let's look at the Chat tab first."""
+                # text="""Down here we have tabs for Chat, Skills, Blocks, Plans and Block Maps. Let's look at the Chat tab first."""
             )
             project_chats = self.goto_page('Chat', project_bottom_tabs)
             self.sleep(1)
@@ -1520,12 +1665,13 @@ class DemoRunnable(QRunnable):
             )
 
             self.text_to_speech(blocking=False,
-                text="""Skills, Blocks and Plans can also be scoped to a project, so each workspace has its own instructions and reusable content."""
+                text="""Skills and Blocks can also be scoped to a project, so each workspace has its own instructions and reusable content."""
+                # text="""Skills, Blocks and Plans can also be scoped to a project, so each workspace has its own instructions and reusable content."""
             )
             self.goto_page('Skills', project_bottom_tabs)
             self.sleep(1.5)
-            self.goto_page('Plans', project_bottom_tabs)
-            self.sleep(2)
+            # self.goto_page('Plans', project_bottom_tabs)
+            # self.sleep(2)
 
             self.text_to_speech(blocking=False,
                 text="""Now let's check out Block Maps."""
@@ -1535,10 +1681,10 @@ class DemoRunnable(QRunnable):
             self.sleep(1)
 
             self.text_to_speech(blocking=True,
-                text="""Block Maps let you map blocks to file paths within your project. Each row links a block from your collection to a specific file. When you click the Bake button, the content of each block is written to its mapped file on disk. This is a powerful way to keep your project files in sync with your block collection."""
+                text="""Block Maps let you map blocks to file paths within your project. Each row links a block from your collection to a specific file. When you click the Write button, the content of each block is written to its mapped file on disk. This is a powerful way to keep your project files in sync with your block collection."""
             )
-            bake_btn = block_maps.widgets[0].tree_buttons.inner_widget.btn_bake
-            hover_widget(bake_btn)
+            write_btn = block_maps.widgets[0].tree_buttons.inner_widget.btn_write
+            hover_widget(write_btn)
             self.sleep(3)
 
         if demo_segments['Live Coding']:
@@ -1664,23 +1810,23 @@ class DemoRunnable(QRunnable):
                 text="""You can also type a schedule in plain English in the When column, like every weekday at 9 AM, and it's turned into a recurring schedule."""
             )
 
-            self.text_to_speech(blocking=False,
-                text="""For bigger, open-ended work there are Goals."""
-            )
-            page_goals = self.goto_page('goals')
-            self.sleep(1)
-            self.add_tree_item(page_goals, 'Launch the landing page')
-            goal_widget = page_goals.config_widget
-            click_widget(goal_widget.fields.description_wgt)
-            type_text('Build and deploy a landing page for my project.')
-            hover_widget(goal_widget.fields.status_wgt)
-            self.text_to_speech(blocking=True,
-                text="""A goal has a description, a working directory and a status to track its progress."""
-            )
-            hover_widget(goal_widget.run_button)
-            self.text_to_speech(blocking=True,
-                text="""Click Run goal and Claude Code works towards it in the chat below. You can also start a goal from any Claude Code chat by typing slash goal."""
-            )
+            # self.text_to_speech(blocking=False,
+            #     text="""For bigger, open-ended work there are Goals."""
+            # )
+            # page_goals = self.goto_page('goals')
+            # self.sleep(1)
+            # self.add_tree_item(page_goals, 'Launch the landing page')
+            # goal_widget = page_goals.config_widget
+            # click_widget(goal_widget.fields.description_wgt)
+            # type_text('Build and deploy a landing page for my project.')
+            # hover_widget(goal_widget.fields.status_wgt)
+            # self.text_to_speech(blocking=True,
+            #     text="""A goal has a description, a working directory and a status to track its progress."""
+            # )
+            # hover_widget(goal_widget.run_button)
+            # self.text_to_speech(blocking=True,
+            #     text="""Click Run goal and Claude Code works towards it in the chat below. You can also start a goal from any Claude Code chat by typing slash goal."""
+            # )
 
             self.text_to_speech(blocking=False,
                 text="""Scheduling is handled by a background daemon, which you can find on the Daemons page."""
@@ -1736,10 +1882,6 @@ class DemoRunnable(QRunnable):
             self.sleep(1)
 
             contact_buttons = page_contacts.tree_buttons.inner_widget
-            hover_widget(contact_buttons.btn_call_options)
-            self.text_to_speech(blocking=True,
-                text="""Call options set which number to call from, and which agent makes the call."""
-            )
             hover_widget(contact_buttons.btn_call)
             self.text_to_speech(blocking=True,
                 text="""Then hit call. The agent dials out, and the whole conversation is transcribed into a chat you can read back later."""

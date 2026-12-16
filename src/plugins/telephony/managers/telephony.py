@@ -1,32 +1,38 @@
 import asyncio
 import json
+import re
 import uuid
 from abc import abstractmethod
 
+from openai import NotFoundError
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QMessageBox
+from PySide6.QtWidgets import QInputDialog, QMessageBox
 
 from gui import system
 from utils import sql
-from utils.helpers import display_message, set_module_type
+from utils.helpers import BaseManager, display_message, llm_tool, set_module_type
 
 SIP_HOST = 'sip.api.openai.com'
 TOKEN_HEADER = 'X-AP-Token'  # correlates an outbound call we placed with OpenAI's incoming webhook
+CALLER_HEADER = 'X-AP-Caller'  # an inbound call's number: the leg transferred to OpenAI comes from ours
+CALL_OPENER = 'You placed this phone call to {to}. Its purpose: {purpose}'
 
 
 def api_credentials(name):
     return next((v for k, v in system.manager.apis.items() if k.lower() == name.lower()), {})
 
 
-class Telephony:
+class Carrier:
     """A carrier that can place calls and bridge them into OpenAI's SIP endpoint."""
     name = ''
+    secrets = {}  # credentials key: (secret name, description)
 
     def __init__(self, manager):
         self.manager = manager
 
     def credentials(self):
-        return api_credentials(self.name)
+        return {key: system.manager.secrets.get(name)
+                for key, (name, _) in self.secrets.items()}
 
     @abstractmethod
     async def place_call(self, from_number, to_number, sip_uri, headers):
@@ -61,19 +67,34 @@ class Telephony:
 
 
 @set_module_type(module_type='Managers')
-class TelephonyManager:
+class TelephonyManager(BaseManager):
     def __init__(self, system):
-        self.system = system
+        super().__init__(system)
         self.providers = {}
         self.pending = {}   # token: {'agent_uuid': str, 'to': str}
         self.calls = {}     # provider call id: {'from', 'to', 'partner': call id}
         self.public_url = ''  # the current tunnel; changes whenever the daemon reopens it
         self.handled_sessions = set()  # OpenAI redelivers webhooks; act on each session once
 
+    def take_over(self, old):
+        """Keep the runtime state of the instance rebuilt from: the daemon's
+        tunnel outlives a reload and only registers its URL once."""
+        for attr in ('pending', 'calls', 'public_url', 'handled_sessions'):
+            if hasattr(old, attr):
+                setattr(self, attr, getattr(old, attr))
+
     def load(self):
         classes = system.manager.modules.get_modules_in_folder(
-            module_type='Telephonies', fetch_keys=('name', 'class'))
+            module_type='Carriers', fetch_keys=('name', 'class'))
         self.providers = {name: cls(self) for name, cls in classes}
+        secrets = system.manager.secrets
+        for provider in self.providers.values():
+            for name, description in provider.secrets.values():
+                secrets.declare(name, description, 'telephony')
+            secrets.migrate_api(
+                provider.name,
+                provider.secrets.get('client_key', (None,))[0],
+                provider.secrets.get('api_key', (None,))[0])
 
     # ---- settings ----
 
@@ -114,8 +135,11 @@ class TelephonyManager:
         endpoint_id = self.state().get('openai_webhook_id')
         try:
             if endpoint_id:
-                await client.webhooks.update(endpoint_id, url=f'{url}/openai', event_types=events)
-            else:
+                try:
+                    await client.webhooks.update(endpoint_id, url=f'{url}/openai', event_types=events)
+                except NotFoundError:
+                    endpoint_id = None
+            if not endpoint_id:
                 # earlier launches created endpoints whose ids were lost: replace them,
                 # since the signing secret is only returned on creation
                 listing = await client.webhooks.list()
@@ -149,23 +173,26 @@ class TelephonyManager:
             display_message(f'Could not update the {provider.name} allowed countries: {e}',
                             icon=QMessageBox.Warning)
 
+    def ask_number_to_verify(self):
+        number, ok = QInputDialog.getText(None, 'Verify number', 'Number to verify as caller ID, '
+                                          'in E.164 form:', text=self.setting('from_number'))
+        return number.strip() if ok else ''
+
     async def setup_telnyx(self):
         """Create the Telnyx voice application and verify the from-number as caller ID,
         all through the API, so the portal is never needed."""
-        from PySide6.QtWidgets import QInputDialog
         telnyx = self.providers.get('telnyx')
         if telnyx is None or not telnyx.credentials().get('api_key'):
-            display_message('Add a "Telnyx" entry with its API key on the APIs page first.',
+            display_message('Set TELNYX_API_KEY in Settings > Secrets first.',
                             icon=QMessageBox.Warning)
             return
         config = system.manager.config
         try:
             config['telephony.telnyx_connection_id'] = await telnyx.create_application(
                 self.public_url, self.allowed_countries())
-            number = self.setting('from_number')
+            number = self.ask_number_to_verify()
             if not number:
-                display_message('Voice application created. Set a From number, then run setup again '
-                                'to verify it as your caller ID.')
+                display_message('Telnyx is set up.')
                 return
             if number in await telnyx.caller_ids():
                 display_message(f'Telnyx is set up and {number} is verified as caller ID.')
@@ -185,18 +212,17 @@ class TelephonyManager:
         verify it as caller ID, all through the API, so the console is never needed."""
         twilio = self.providers.get('twilio')
         if twilio is None or not twilio.credentials().get('api_key'):
-            display_message('Add a "Twilio" entry on the APIs page first: the account SID as '
-                            'client key and the auth token as API key.', icon=QMessageBox.Warning)
+            display_message('Set TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN in Settings > '
+                            'Secrets first.', icon=QMessageBox.Warning)
             return
         try:
             await twilio.ensure_allowed_countries(self.allowed_countries())
-            number = self.setting('from_number')
-            if not number:
-                display_message('Allowed countries enabled. Set a From number, then run setup again '
-                                'to verify it as your caller ID.')
-                return
             if self.public_url:
                 await twilio.register_webhook(self.public_url)
+            number = self.ask_number_to_verify()
+            if not number:
+                display_message('Twilio is set up.')
+                return
             if number in await twilio.caller_ids():
                 display_message(f'Twilio is set up and {number} can be used as caller ID.')
                 return
@@ -218,8 +244,49 @@ class TelephonyManager:
             display_message(f'Could not list the {provider.name} caller IDs: {e}', icon=QMessageBox.Warning)
             return []
 
-    def start_call(self, to_number):
-        """Place a call to ``to_number`` from the number and with the live agent in Call options."""
+    @llm_tool(
+        name='call',
+        description='Phone a contact or number. A live agent holds the call following `purpose`. '
+                    'Returns the transcript per speaker, including the work of background agents the '
+                    'call delegated to, once the call and that work have finished',
+        params={
+            'to': "A contact's name, or a phone number starting with +",
+            'purpose': 'What the call is for, the agent is told this',
+            'agent': 'Name of the live agent holding the call, defaults to Call with agent in Settings > Telephony',
+        },
+    )
+    async def call(self, to: str, purpose: str, agent: str = ''):
+        number = to
+        if not to.startswith('+'):
+            config = sql.get_scalar("SELECT config FROM entities WHERE kind = 'CONTACT' AND name = ?",
+                                    (to,), load_json=True) or {}
+            members = config.get('members', [])
+            number = (members[0].get('config', {}) if members else config).get('phone_number')
+        if not number:
+            raise ValueError(f'No phone number for {to}')
+        agent_uuid = agent and sql.get_scalar("SELECT uuid FROM entities WHERE kind = 'AGENT' AND name = ?", (agent,))
+        if agent and not agent_uuid:
+            raise ValueError(f'No agent named {agent}')
+        opener = self.setting('call_opener', CALL_OPENER).replace('{to}', to).replace('{purpose}', purpose)
+        done = self.start_call(number, agent_uuid, opener)
+        workflow = done and await done
+        if workflow is None:
+            raise ValueError('The call failed')
+        names = {member_id: m.config.get('name', 'Agent') for member_id, m in workflow.members.items()}
+        lines = [f"{to if m.role == 'user' else names[m.member_id]}: {m.content}"
+                 for m in workflow.message_history.messages if m.role in ('user', 'assistant')]
+        for chat_id, name in sql.get_results(
+                "SELECT id, name FROM contexts WHERE json_extract(metadata, '$.delegated_from') = ?",
+                (workflow.context_id,)):
+            lines.append(f'\n{name} worked in chat #{chat_id}:')
+            lines += [f'{name}: {msg}' for msg in sql.get_results(
+                "SELECT msg FROM contexts_messages WHERE context_id = ? AND role = 'assistant' ORDER BY id",
+                (chat_id,), return_type='list')]
+        return '\n'.join(lines)
+
+    def start_call(self, to_number, agent_uuid=None, instructions=None):
+        """Place a call to ``to_number`` from the From number, held by ``agent_uuid`` or the
+        Call with agent in Settings > Telephony. Returns a future of the call's workflow, None on failure."""
         provider = self.provider()
         if provider is None:
             display_message('Telephony is not set up: choose a provider in Settings > Telephony.',
@@ -229,20 +296,22 @@ class TelephonyManager:
             display_message('The call webhook is not reachable yet: wait for the tunnel to come up '
                             '(the console reports it), then try again.', icon=QMessageBox.Warning)
             return
-        options = self.state()
-        from_number = options.get('call_from')
-        agent_uuid = (options.get('call_agent') or '').rsplit(':', 1)[-1]
+        from_number = self.setting('from_number')
+        agent_uuid = (agent_uuid or self.rule_agent('Outgoing', self.contact(to_number)[0])
+                      or self.setting('call_agent'))
         if not from_number or not agent_uuid:
-            display_message('Choose a number to call from and a live agent in Call options first.',
+            display_message('Choose a From number and a Call with agent in Settings > Telephony first.',
                             icon=QMessageBox.Warning)
             return
-        asyncio.ensure_future(self._place_call(provider, from_number, to_number, agent_uuid))
+        done = asyncio.get_event_loop().create_future()
+        asyncio.ensure_future(self._place_call(provider, from_number, to_number, agent_uuid, instructions, done))
+        return done
 
-    async def _place_call(self, provider, from_number, to_number, agent_uuid):
+    async def _place_call(self, provider, from_number, to_number, agent_uuid, instructions, done):
         token = uuid.uuid4().hex
         headers = {TOKEN_HEADER: token}
-        call = {'from': from_number, 'to': to_number}
-        self.pending[token] = {'agent_uuid': agent_uuid, 'to': to_number, 'call': call}
+        call = {'from': from_number, 'to': to_number, 'done': done}
+        self.pending[token] = {'agent_uuid': agent_uuid, 'instructions': instructions, 'to': to_number, 'call': call}
         try:
             call_id = await self._with_retry(lambda: provider.place_call(
                 from_number=from_number,
@@ -252,6 +321,7 @@ class TelephonyManager:
             ))
         except Exception as e:
             self.pending.pop(token, None)
+            done.set_result(None)
             display_message(f'Call failed: {e}', icon=QMessageBox.Critical)
             return
         self.calls[call_id] = call
@@ -275,17 +345,26 @@ class TelephonyManager:
         if session_id in self.handled_sessions:
             return
         self.handled_sessions.add(session_id)
-        token = next((h['value'] for h in sip_headers if h['name'].lower() == TOKEN_HEADER.lower()), None)
+        headers = {h['name'].lower(): h['value'] for h in sip_headers}
+        token = headers.get(TOKEN_HEADER.lower())
         outbound = self.pending.pop(token, None) if token else None
         print(f'Telephony: OpenAI incoming session {session_id} token={token} outbound={bool(outbound)} '
               f'headers={[h["name"] for h in sip_headers]}')
         if outbound:
-            await self.answer(session_id, outbound['agent_uuid'])
+            done, workflow = outbound['call'].pop('done'), None
+            try:
+                workflow = await self.answer(session_id, outbound['agent_uuid'], outbound['instructions'],
+                                             self.contact(outbound['to'])[1] or outbound['to'])
+            finally:
+                done.set_result(workflow)
             return
-        caller = next((h['value'] for h in sip_headers if h['name'].lower() == 'from'), 'unknown caller')
+        caller = headers.get(CALLER_HEADER.lower()) or headers.get('from', 'unknown caller')
         self._ask_to_answer(session_id, caller)
 
     def _ask_to_answer(self, session_id, caller):
+        contact_uuid, name = self.contact(caller)
+        caller = name or caller
+        rule_agent = self.rule_agent('Incoming', contact_uuid)
         box = QMessageBox()
         box.setIcon(QMessageBox.Question)
         box.setWindowTitle('Incoming call')
@@ -296,34 +375,54 @@ class TelephonyManager:
 
         def on_click(button):
             if button is answer:
-                asyncio.ensure_future(self.answer(session_id, self.setting('answer_agent'), caller))
+                asyncio.ensure_future(self.answer(
+                    session_id, rule_agent or self.setting('answer_agent'),
+                    f'You have just answered an incoming phone call from {caller}: '
+                    f'they are on the line now. Greet them.', caller))
             else:
                 asyncio.ensure_future(self.reject(session_id))
 
         box.buttonClicked.connect(on_click)
         box.show()
-        auto_accept = self.setting('auto_accept_after', None)
-        if auto_accept is not None:
-            QTimer.singleShot(int(auto_accept) * 1000, box, lambda: box.isVisible() and answer.click())
+        if rule_agent:
+            QTimer.singleShot(int(self.setting('auto_accept_after', 0)) * 1000, box,
+                              lambda: box.isVisible() and answer.click())
         self._incoming_box = box  # keep a reference while it is open
 
     async def reject(self, session_id):
         await self.openai_client().live.sessions.reject(session_id)
 
-    async def answer(self, session_id, agent_uuid, caller=None):
-        """Open a chat from the live agent entity, accept the call with its config, run it.
-        ``caller`` is set for inbound calls, which the agent is told to greet."""
+    @staticmethod
+    def contact(number):
+        """The (uuid, name) of the contact with the phone number in ``number``, or (None, None)."""
+        number = (re.search(r'\+?\d{6,}', number) or [number])[0]
+        contacts = sql.get_results("""
+            SELECT uuid, name, COALESCE(json_extract(config, '$.members[0].config.phone_number'),
+                                  json_extract(config, '$.phone_number'), '')
+            FROM entities WHERE kind = 'CONTACT'""")
+        digits = lambda n: re.sub(r'\D', '', n)[-9:]
+        return next(((uuid, name) for uuid, name, phone in contacts
+                     if digits(phone) == digits(number)), (None, None))
+
+    def rule_agent(self, direction, contact_uuid):
+        """The agent of the first rule for ``direction`` covering the contact (None: an unsaved number)."""
+        return next((rule.get('agent') for rule in self.setting('rules.data', None) or []
+                     if rule.get('direction') == direction
+                     and (contact_uuid or 'unsaved') in (rule.get('contacts') or [])), None)
+
+    async def answer(self, session_id, agent_uuid, instructions=None, caller=None):
+        """Accept the call with the live agent entity's config and run it as a background chat,
+        naming the other party ``caller``. Returns its workflow once the call ends."""
         if not agent_uuid:
             display_message('No live agent set to answer calls in Settings > Telephony.',
                             icon=QMessageBox.Warning)
             await self.reject(session_id)
             return
-        from gui.gui_utils.helpers import find_main
-        main = find_main()
-        page_chat = main.main_pages.pages.get('chat')
-        page_chat.new_context(entity_id=agent_uuid, entity_table='entities', kind='CHAT')
-        main.main_pages.goto_page('chat')
-        workflow = page_chat.workflow
+        from plugins.workflows.members.workflow import Workflow
+        from plugins.workflows.utils.workflows import merge_config_into_workflow_config
+        config = sql.get_scalar("SELECT config FROM entities WHERE uuid = ?", (agent_uuid,), load_json=True)
+        config = merge_config_into_workflow_config(config, entity_id=agent_uuid, entity_table='entities')
+        workflow = Workflow(main=system.manager._main_gui, config=config, kind='CHAT')
         agent = next((m for m in workflow.members.values()
                       if m.config.get('_TYPE') == 'live_agent'), None)
         if agent is None:
@@ -331,7 +430,7 @@ class TelephonyManager:
             await self.reject(session_id)
             return
         params = await agent.session_params()
-        from plugins.workflows.live import LiveSession
+        from plugins.workflows.utils.live import LiveSession
         session = LiveSession(**params)
         try:
             await self.openai_client().live.sessions.accept(session_id, session=session.accept_config())
@@ -340,12 +439,13 @@ class TelephonyManager:
             display_message(f'Could not accept the call: {e}', icon=QMessageBox.Critical)
             return
         print(f'Telephony: accepted {session_id}, starting {agent.name}')
+        sql.execute("UPDATE contexts SET metadata = json_set(metadata, '$.caller', ?) WHERE id = ?",
+                    (caller, workflow.ensure_context()))
         client = workflow.live_clients[agent.member_id]
         client.pending_session_id = session_id
-        if caller:
-            client.pending_instructions = (f'You have just answered an incoming phone call from {caller}: '
-                                           f'they are on the line now. Greet them.')
-        asyncio.ensure_future(page_chat.run_workflow_async(from_member_id=agent.member_id))  # the run is the call
+        client.pending_instructions = instructions
+        await system.manager.runs.start(workflow, from_member_id=agent.member_id)  # the run is the call
+        return workflow
 
     async def on_provider_event(self, provider_name, headers, body):
         provider = self.providers.get(provider_name)
@@ -369,9 +469,12 @@ class TelephonyManager:
                 self.calls[contact_id] = {'partner': event['call_id']}
         elif event['event'] == 'incoming':
             print(f"Telephony: inbound call, transferring to {self.sip_uri()}")
-            await provider.bridge(event['call_id'], self.sip_uri(), {})
+            await provider.bridge(event['call_id'], self.sip_uri(), {CALLER_HEADER: event['from']})
         elif event['event'] == 'ended':
-            partner = (self.calls.pop(event['call_id'], None) or {}).get('partner')
+            ended = self.calls.pop(event['call_id'], None) or {}
+            if 'done' in ended:  # the agent never joined
+                ended['done'].set_result(None)
+            partner = ended.get('partner')
             if partner in self.calls:  # e.g. the contact never answered: drop the agent leg
                 self.calls.pop(partner)
                 try:

@@ -66,7 +66,6 @@ class AgentSettings(ConfigTabs):
                 'highlighter': 'xml',
                 'fold_mode': 'xml',
                 'format_blocks': True,
-                'enhancement_key': 'system_message',
                 'label_position': 'top',
             },
         ]
@@ -92,6 +91,7 @@ class AgentSettings(ConfigTabs):
                     'text': 'Role',
                     'type': 'combo',
                     'table_name': 'roles',
+                    'allow_new': True,
                     'width': 120,
                     'default': 'assistant',
                 },

@@ -3,7 +3,6 @@ name: expression-to-time
 config:
   _TYPE: workflow
   name: expression-to-time
-  avatar_path: null
   description: ''
   members:
   - id: '1'
@@ -30,30 +29,60 @@ config:
         1. Analyze the time expression carefully, identifying key components such as frequency (e.g., daily, weekly, monthly), specific days, times, intervals, and any exceptions or limits.
 
         2. Use the following guidelines to convert common time patterns to rrule components:
-           - For frequency: Use FREQ=DAILY, FREQ=WEEKLY, FREQ=MONTHLY, or FREQ=YEARLY
+           - For frequency: Use FREQ=MINUTELY, FREQ=HOURLY, FREQ=DAILY, FREQ=WEEKLY, FREQ=MONTHLY, or FREQ=YEARLY
            - For specific days: Use BYDAY=MO,TU,WE,TH,FR for weekdays, BYDAY=SA,SU for weekends, or individual day codes (MO, TU, WE, TH, FR, SA, SU)
            - For intervals: Use INTERVAL=n where n is the number of frequency units between occurrences
            - For specific dates: Use BYMONTHDAY=n where n is the day of the month
            - For specific months: Use BYMONTH=n where n is the month number (1-12)
            - For ordinal occurrences: Use BYDAY=nDAY where n is the ordinal (-1 for last, 1 for first, etc.) and DAY is the day code
-           - For start date: Use DTSTART=YYYYMMDD
-           - For end date or count: Use UNTIL=YYYYMMDD or COUNT=n
+           - For end date or count: Use UNTIL=YYYYMMDDTHHMMSS or COUNT=n
 
-        3. Combine the relevant components into a valid rrule string, separating each component with a semicolon (;).
+        3. Always include a start time as DTSTART=YYYYMMDDTHHMMSS, in the same local time as the current datetime, without a Z or timezone. Work out relative expressions ("in 2 minutes", "tomorrow at 7am", "next Friday") from the current datetime.
 
-        4. If the time expression cannot be accurately converted to an rrule string, explain why and provide the closest possible approximation.
+        4. An expression for a single moment ("in 2 minutes", "tomorrow at 7am", "on 3 March at noon") runs once: set DTSTART to that moment and use FREQ=DAILY;COUNT=1. Only make a rule repeat when the expression says so ("every", "daily", "each Monday", ...).
+
+        5. Combine the relevant components into a valid rrule string, separating each component with a semicolon (;).
 
         <expression_conversion_example>
         <current_datetime>
-        08-05-2025  11:37
+        2025-05-08 11:37:00 Thursday
         </current_datetime>
         <time_expression>
         Tomorrow at 7am
         </time_expression>
         <answer>
-        [Only the valid rrule string]
+        DTSTART=20250509T070000;FREQ=DAILY;COUNT=1
         </answer>
         </expression_conversion_example>
+
+        <expression_conversion_example>
+        <current_datetime>
+        2025-05-08 11:37:00 Thursday
+        </current_datetime>
+        <time_expression>
+        in 2 minutes
+        </time_expression>
+        <answer>
+        DTSTART=20250508T113900;FREQ=DAILY;COUNT=1
+        </answer>
+        </expression_conversion_example>
+
+        <expression_conversion_example>
+        <current_datetime>
+        2025-05-08 11:37:00 Thursday
+        </current_datetime>
+        <time_expression>
+        every weekday at 9am
+        </time_expression>
+        <answer>
+        DTSTART=20250509T090000;FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR
+        </answer>
+        </expression_conversion_example>
+
+        Here is the current datetime:
+        <current_datetime>
+        {{ now }}
+        </current_datetime>
 
         Here is the time expression you need to convert:
         <time_expression>
@@ -72,6 +101,10 @@ config:
   params:
   - description: ''
     name: expression
+    req: true
+    type: String
+  - description: Current local datetime
+    name: now
     req: true
     type: String
 kind: ''

@@ -1,0 +1,91 @@
+uuid: c3cd2680-d56f-4ff8-9822-b887134132ef
+name: master_prompt
+config:
+  _TYPE: workflow
+  name: master_prompt
+  avatar_path: null
+  description: ''
+  members:
+  - id: '1'
+    linked_id: null
+    loc_x: 100
+    loc_y: 80
+    width: 450.0
+    height: 350.0
+    config:
+      data: |-
+        [project context in claude.md)]
+
+        [app modification skill in AgentPilot]
+          [add overview and coding style]
+          [add reload/restart context]
+          [add workflow config context]
+          [find issues]
+          [find improvements]
+          [find untested features]
+        [app control skill in AgentPilot]
+          [view ui]
+          [ui tools]
+          [create ui tools]
+          [screenshot]
+
+        [finish edit skill in AgentPilot]
+
+        Tool for getting docs of an edited plugin/Or dynamic context without tool? Agents.md in plugin
+        Explain when and how to make a project/task/block/agent, use .toml for descriptions? or put them in managers!
+        How to handoff from agent? Or dont?
+        List mapped blocks and explain how to edit them
+        Explain how to allow agent to start recurring tasks
+        Explain the mechanism of model syncing, models.json etc
+
+        [builder x2, with diff]
+          [clean up]
+          [optimize]
+          [check for issues]
+          [update docs]
+          [update tests]
+          [update languages, eng as source]
+
+          **use periodic workflow as example task workflow creation**
+
+        [periodically look for new features for plugins]
+          [search for new versions of given libs]
+
+        [periodically]
+          [sanity check]
+          [run testing agent]
+          [propose new plugins/modules]
+
+        [prep release] as a script?
+          [sync plugin deps]
+          [poetry lock + requirements]
+          [update model providers]
+          [write mapped blocks]
+          [create blank db]
+          [bootstrap]
+          [run testing agent]
+          [run build-vms and run build.py with signing] (add inno installer)
+          [run frozen tests, full tests + live modification etc]
+          [check on virustotal and windows defender]
+          [submit false positives at microsoft.com/wdsi/filesubmission]
+
+
+        (nested per plugin)
+          plugin.toml
+          features.yaml
+          baked/
+          agents|claude.md
+
+        (
+      _format_block_keys:
+      - data
+      _TYPE: text
+      name: Text
+  inputs: []
+  options:
+    autorun: true
+    show_hidden_bubbles: false
+    show_nested_bubbles: false
+    mini_view: false
+  params: []
+kind: ''

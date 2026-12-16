@@ -6,7 +6,6 @@ from PySide6.QtWidgets import QPushButton, QWidget
 
 from gui import system
 from plugins.workflows.bubbles import MessageBubble, MessageButton
-from plugins.workflows.utils.runs import get_run_manager
 from gui.gui_utils.helpers import find_main
 from gui.gui_utils.layouts import CHBoxLayout
 from utils.helpers import try_parse_json, message_button, message_extension, get_json_value
@@ -14,15 +13,13 @@ from gui.widgets.config_fields import ConfigFields
 
 
 class ToolBubble(MessageBubble):
-    def __init__(self, parent, message):
-        super().__init__(
-            parent=parent,
-            message=message,
-        )
-
     def setMarkdownText(self, text):
         display_text = get_json_value(text, 'text', 'Error parsing tool')
         super().setMarkdownText(text, display_text=display_text)
+
+    def awaiting_approval(self):
+        tool_call_id = get_json_value(self.parent.message.content, 'tool_call_id')
+        return system.manager.runs.is_awaiting_confirm(self.workflow.context_id, tool_call_id)
 
     @message_extension('tool_params')
     class ToolParams(ConfigFields):
@@ -53,16 +50,16 @@ class ToolBubble(MessageBubble):
             self.layout.addWidget(btn_approve)
             self.layout.addWidget(btn_reject)
             self.layout.addStretch(1)
-            get_run_manager().changed.connect(self.refresh)
+            system.manager.runs.signals.changed.connect(self.refresh)
             self.refresh()
 
         def refresh(self):
             context_id = self.msg_container.parent.workflow.context_id
-            self.setVisible(get_run_manager().is_awaiting_confirm(context_id, self.tool_call_id))
+            self.setVisible(system.manager.runs.is_awaiting_confirm(context_id, self.tool_call_id))
 
         def resolve(self, approved):
             context_id = self.msg_container.parent.workflow.context_id
-            get_run_manager().resolve_confirm(context_id, self.tool_call_id, approved)
+            system.manager.runs.resolve_confirm(context_id, self.tool_call_id, approved)
 
     @message_button('btn_rerun')
     class RerunButton(MessageButton):
@@ -99,7 +96,7 @@ class ToolBubble(MessageBubble):
             if method_id:
                 method_tool = next(t for t in system.manager.tools.get_method_tools() if t['id'] == method_id)
                 member = self.msg_container.parent.workflow.get_member_by_full_member_id(member_id)
-                result = await system.manager.tools.call_method_tool(method_tool, tool_args, member.ui_refs)
+                result = await system.manager.tools.call_method_tool(method_tool, tool_args, member.ui_refs, member.workflow.context_id, member)
             else:
                 result = await system.manager.tools.compute_tool_async(tool_dict.get('tool_uuid', None), tool_args)
             tmp = json.loads(result)
@@ -120,7 +117,7 @@ class ToolBubble(MessageBubble):
         def on_clicked(self):  # todo dupe code
             main = find_main()
             main.main_pages.settings_sidebar.page_buttons['tools'].click()
-            tools_tree = main.main_pages.pages['Tools'].tree
+            tools_tree = main.main_pages.pages['tools'].tree
             # select the tool
             for i in range(tools_tree.topLevelItemCount()):
                 row_uuid = tools_tree.topLevelItem(i).text(2)

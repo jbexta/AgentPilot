@@ -1,18 +1,17 @@
 import json
-import shutil
 
-from PySide6.QtCore import Qt, QFileSystemWatcher
+from PySide6.QtCore import QFileSystemWatcher
 from PySide6.QtWidgets import QMessageBox
 
 from gui import system
 from gui.widgets.config_db_tree import ConfigDBTree
 from gui.widgets.config_fields import ConfigFields
-from plugins.workflows.utils.acp import agent_of
-from plugins.workflows.utils.agent_kinds import AgentKindTree
-from utils.helpers import display_message, get_text
+from plugins.workflows.members.base import agent_of
+from plugins.workflows.widgets.agent_kind_tree import AgentKindTree
+from utils.helpers import display_message
 
 
-class Page_Skill_Settings(AgentKindTree, ConfigDBTree):
+class Page_Skill_Settings(AgentKindTree):
     display_name = 'Skills'
     icon_path = ":/resources/icon-skills.png"
     page_type = 'any'  # either 'settings', 'main', or 'any'
@@ -38,6 +37,13 @@ class Page_Skill_Settings(AgentKindTree, ConfigDBTree):
             folder_key='skills',
             group_by_kind=True,
             searchable=True,
+            extra_buttons=[
+                {
+                    'text': 'Browse SkillsMP',
+                    'icon_path': ':/resources/icon-globe.png',
+                    'target': self.browse_skillsmp,
+                },
+            ],
         )
         self.splitter.setSizes([400, 1000])
 
@@ -46,6 +52,16 @@ class Page_Skill_Settings(AgentKindTree, ConfigDBTree):
 
     def on_edited(self):
         system.manager.skills.sync_to_disk()
+
+    def browse_skillsmp(self):
+        from plugins.skillsmp.gui_utils.skill_browser import SkillBrowserDialog
+        kind = self.selected_kind()
+        if kind is None:
+            display_message(message='Enable a coding agent plugin first.', icon=QMessageBox.Warning)
+            return
+        dialog = SkillBrowserDialog(self, kind)
+        dialog.accepted.connect(lambda: self.load(select_id=dialog.item_id))
+        dialog.show()
 
     # File is the source of truth for description + body. The methods
     # below are shared with the project page's skills tree.
@@ -95,79 +111,9 @@ class Page_Skill_Settings(AgentKindTree, ConfigDBTree):
         )
         mgr.sync_to_disk()
 
-    def rename_item(self):
-        item = self.tree.currentItem()
-        if not item:
-            return
-        tag = item.data(0, Qt.UserRole)
-        if tag == 'folder':
-            return ConfigDBTree.rename_item(self)
-
-        item_id = self.get_selected_item_id()
-        if not item_id:
-            return
-        mgr = system.manager.skills
-        row = self._row_for(item_id)
-        if not row:
-            return
-        old_name, kind = row
-        old_path = mgr.path_for(old_name, kind)
-        old_dir = old_path.parent if old_path else None
-
-        current = old_name
-        while True:
-            text, ok = get_text(
-                self, 'Rename skill', 'Enter a new name for the skill:', text=current
-            )
-            if not ok:
-                return
-            new_slug = mgr._slug(text)
-            if not new_slug:
-                display_message(
-                    message='Invalid filename. Use letters, numbers, spaces, hyphens or underscores.',
-                    icon=QMessageBox.Warning,
-                )
-                current = text
-                continue
-            if new_slug == mgr._slug(old_name):
-                return
-            if mgr.exists(new_slug, kind, exclude_id=item_id):
-                display_message(
-                    message='A skill with that name already exists.',
-                    icon=QMessageBox.Warning,
-                )
-                current = text
-                continue
-            new_dir = mgr.path_for(new_slug, kind).parent
-            try:
-                description, body = mgr.read(old_name, kind)
-                if old_dir and old_dir.exists():
-                    # Copy + delete instead of rename: on some filesystems
-                    # (e.g. vboxsf) files inside a just-renamed directory
-                    # transiently raise ENOENT, breaking the write below.
-                    shutil.copytree(old_dir, new_dir)
-                    shutil.rmtree(old_dir)
-                self.db_connector.execute(
-                    "UPDATE skills SET name = ? WHERE id = ?", (new_slug, item_id)
-                )
-                # Rewrite SKILL.md so the frontmatter `name:` matches the new slug.
-                mgr.write(new_slug, kind, description, body)
-                is_baked = self.db_connector.get_scalar(
-                    "SELECT baked FROM skills WHERE id = ?", (item_id,)
-                ) == 1
-                if is_baked:
-                    from gui.gui_utils.helpers import bake_table_item
-                    bake_table_item('skills', item_id)
-                mgr.sync_to_disk()
-            except OSError as e:
-                display_message(
-                    message=f'Error renaming skill: {e}', icon=QMessageBox.Warning
-                )
-                return
-            if hasattr(self, '_watch_skill_dirs'):
-                self._watch_skill_dirs()
-            self.load()
-            return
+    def set_item_name(self, item_id, name):
+        super().set_item_name(item_id, name)
+        self._watch_skill_dirs()
 
     # -- tree ↔ disk identity sync ---------------------------------------------
 

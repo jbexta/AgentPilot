@@ -17,9 +17,8 @@ config:
         # Testing
 
         Tests run inside a live app process against a disposable copy of the
-        database, driven by OS-level input events. There is no `pytest`
-        suite — the commented-out files under `tests/` are historical. The
-        live mechanism is an in-app runner orchestrated by per-module
+        database, driven by OS-level input events. The
+        live mechanism is an in-app runner orchestrated by Controller
         scaffolds that delegate to per-page and per-widget hooks.
 
         **The Hierarchy:**

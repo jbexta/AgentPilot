@@ -6,6 +6,7 @@ import sys
 
 from sqlite3 import IntegrityError
 from typing import Dict, Any, List
+from uuid import uuid4
 
 from PySide6.QtCore import QEventLoop, QObject, QSize, Qt, QResource, Signal
 from PySide6.QtGui import QPixmap, QPainter, QPainterPath, QColor
@@ -16,7 +17,7 @@ from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QInputDia
 import requests
 
 import json
-from utils import sql
+from utils import module_cipher, sql
 
 RESOURCES_RCC = os.path.join(
     os.path.join(sys._MEIPASS, 'utils') if getattr(sys, 'frozen', False) else os.path.dirname(__file__),
@@ -27,6 +28,25 @@ QResource.registerResource(RESOURCES_RCC)
 LANG_DIR = os.path.join(os.path.dirname(RESOURCES_RCC), 'lang')
 RTL_LANGUAGES = ('العربية', 'اردو')
 TRANSLATIONS = {}
+LANGUAGE_FLAGS = {
+    lang: os.path.join(LANG_DIR, 'flags', f'{code}.svg')
+    for lang, code in {
+        'English': 'gb', 'Bahasa Indonesia': 'id', 'Bosanski': 'ba',
+        'Català': 'ad', 'Čeština': 'cz', 'Crnogorski': 'me', 'Dansk': 'dk',
+        'Deutsch': 'de', 'Eesti': 'ee', 'Espagnol': 'es', 'Français': 'fr',
+        'Gaeilge': 'ie', 'Hrvatski': 'hr', 'Íslenska': 'is', 'Italiano': 'it',
+        'Latviešu': 'lv', 'Lëtzebuergesch': 'lu', 'Lietuvių': 'lt',
+        'Magyar': 'hu', 'Malti': 'mt', 'Naijá': 'ng', 'Nederlands': 'nl',
+        'Norsk': 'no', 'Polski': 'pl', 'Português': 'pt', 'Română': 'ro',
+        'Rumantsch': 'ch', 'Shqip': 'al', 'Slovenčina': 'sk',
+        'Slovenščina': 'si', 'Suomi': 'fi', 'Svenska': 'se',
+        'Tiếng Việt': 'vn', 'Türkçe': 'tr', 'Ελληνικά': 'gr',
+        'Беларуская': 'by', 'Български': 'bg', 'Македонски': 'mk',
+        'Русский': 'ru', 'Српски': 'rs', 'Українська': 'ua', 'اردو': 'pk',
+        'العربية': 'sa', '中文': 'cn', '日本語': 'jp', '粵語': 'hk',
+        '한국어': 'kr',
+    }.items()
+}
 
 
 def get_languages():
@@ -48,19 +68,23 @@ def tr(text):
     return TRANSLATIONS.get(text, text)
 
 
-def llm_tool(func=None, name=None, description=None, params=None, confirm=None):
+def llm_tool(func=None, name=None, description=None, params=None, confirm=None, display=None):
     """Mark a widget/page method as a tool callable by the LLM.
     Usable bare (@llm_tool) or with args (@llm_tool(name='switch_page')).
     `params` maps exposed parameter names to descriptions; when omitted,
     every signature parameter is exposed.
     `confirm` makes the user accept or reject each call with the tool
-    bubble's message buttons before it runs."""
+    bubble's message buttons before it runs.
+    `display(manager, kind, **args)` returns the markdown a manager tool's
+    call bubble shows instead of its arguments, `kind` being the singular
+    item name, e.g. 'Block'."""
     def decorator(fn):
         fn._ap_llm_tool = {
             'name': name or fn.__name__,
             'description': description or (fn.__doc__ or '').strip(),
             'params': params,
             'confirm': confirm,
+            'display': display,
         }
         return fn
     if func is not None:
@@ -70,6 +94,7 @@ def llm_tool(func=None, name=None, description=None, params=None, confirm=None):
 
 class ManagerSignals(QObject):
     changed = Signal()
+    item_updated = Signal(int)
 
 
 class BaseManager(dict):
@@ -112,6 +137,7 @@ class BaseManager(dict):
         self.del_item_options = kwargs.get('del_item_options', None)
         self.store_data = kwargs.get('store_data', True)
         self.config_is_workflow = kwargs.get('config_is_workflow', False)
+        self.name_in_config = kwargs.get('name_in_config', self.config_is_workflow)
         # self.default_config = kwargs.get('default_config', {})
 
         if self.table_name and not self.query and self.load_columns:
@@ -164,12 +190,15 @@ class BaseManager(dict):
         # all_values['config'] = self.default_fields.get('config', {})
         for key, value in self.default_fields.items():
             if key not in all_values:
-                all_values[key] = value
+                all_values[key] = value() if callable(value) else value
 
         if self.config_is_workflow and 'name' not in all_values['config']:
-            all_values['config']['name'] = name
+            all_values['config'] = {**all_values['config'], 'name': name}
 
-        all_values['config'] = json.dumps(all_values['config'])
+        if self.table_name in module_cipher.ENCRYPTED_TABLES:
+            all_values.setdefault('uuid', str(uuid4()))
+        all_values['config'] = module_cipher.seal_config(
+            self.table_name, all_values.get('uuid'), all_values['config'])
 
         # Create SQL query with dynamic columns
         columns = ', '.join(f'`{col}`' for col in all_values.keys())
@@ -216,6 +245,8 @@ class BaseManager(dict):
                 )
                 SELECT id FROM context_tree;""", (key,), return_type='list')
             if all_context_ids:
+                from plugins.projects.utils import worktrees
+                worktrees.discard_chats(all_context_ids)
                 all_context_ids = tuple(all_context_ids)
                 self.db_connector.execute(f"DELETE FROM contexts_messages WHERE context_id IN ({','.join('?' * len(all_context_ids))});", all_context_ids)
                 self.db_connector.execute(f"DELETE FROM contexts WHERE id IN ({','.join('?' * len(all_context_ids))});", all_context_ids)
@@ -243,10 +274,57 @@ class BaseManager(dict):
     def save(self):
         pass
 
+    def rename(self, id, name):
+        self.db_connector.execute(f"UPDATE `{self.table_name}` SET `name` = ? WHERE id = ?", (name, id))
+        if self.name_in_config:
+            self.db_connector.execute(f"UPDATE `{self.table_name}` SET `config` = json_set(config, '$.name', ?) WHERE id = ?", (name, id))
+        self.after_write(id)
+
+    def move(self, id, folder_id=None, parent_id=None, kind=None):
+        """Move an item into a folder or under another item, at the top level
+        when neither is given, and into `kind` with its nested items if given."""
+        columns = self.db_connector.get_results(f"SELECT name FROM pragma_table_info('{self.table_name}')", return_type='list')
+        for column, value in (('folder_id', folder_id), ('parent_id', parent_id)):
+            if column in columns:
+                self.db_connector.execute(f"UPDATE `{self.table_name}` SET `{column}` = ? WHERE id = ?", (value, id))
+        if kind is not None:
+            self.set_kind(id, kind)
+        self.after_write(id)
+
+    def set_kind(self, id, kind):
+        """Set an item's kind, including all its nested items."""
+        self.db_connector.execute(f"""
+            WITH RECURSIVE sub(id) AS (
+                SELECT ? UNION ALL
+                SELECT t.id FROM `{self.table_name}` t JOIN sub ON t.parent_id = sub.id
+            )
+            UPDATE `{self.table_name}` SET kind = ? WHERE id IN (SELECT id FROM sub)
+        """, (id, kind))
+
+    def after_write(self, *ids):
+        """Re-bake the baked items among `ids` and notify open views."""
+        from gui.gui_utils.helpers import auto_bake_table_item
+        for id in ids:
+            auto_bake_table_item(self.table_name, id)
+        self.load()
+        self.signals.changed.emit()
+
+    def folder_item_ids(self, folder_id):
+        """Ids of the items in a folder and its subfolders."""
+        return self.db_connector.get_results(f"""
+            WITH RECURSIVE sub(id) AS (
+                SELECT ? UNION ALL
+                SELECT f.id FROM folders f JOIN sub ON f.parent_id = sub.id
+            )
+            SELECT id FROM `{self.table_name}` WHERE folder_id IN (SELECT id FROM sub)
+        """, (folder_id,), return_type='list')
+
     def scope_filter(self):
         """SQL condition and params limiting rows to this manager's `kind`,
         for managers sharing a table (e.g. agents and contacts)."""
         kind = self.default_fields.get('kind')
+        if callable(kind):
+            kind = kind()
         if kind is None:
             return '', ()
         return ' AND `kind` = ?', (kind,)
@@ -260,7 +338,8 @@ class BaseManager(dict):
         if not row:
             raise ValueError(f'No item with id {id}')
         item = dict(zip(('id', 'name', 'config', 'folder_id'), row[0]))
-        item['config'] = json.loads(item['config'])
+        item['config'] = module_cipher.load_row_config(
+            self.table_name, id, item['config'])
         return item
 
     @staticmethod
@@ -331,13 +410,14 @@ class BaseManager(dict):
         merged = {**item['config'], **self.parse_config_arg(config)}
         new_config = {key: value for key, value in merged.items() if value is not None}
         self.db_connector.execute(
-            f"UPDATE `{self.table_name}` SET `name` = ?, `config` = ? WHERE `id` = ?",
-            (name or item['name'], json.dumps(new_config), id),
+            f"UPDATE `{self.table_name}` SET `config` = ? WHERE `id` = ?",
+            (module_cipher.dump_row_config(self.table_name, id, new_config), id),
         )
-        from gui.gui_utils.helpers import auto_bake_table_item
-        auto_bake_table_item(self.table_name, id)
-        self.load()
-        self.signals.changed.emit()
+        if name and name != item['name']:
+            self.rename(id, name)
+        else:
+            self.after_write(id)
+        self.signals.item_updated.emit(id)
         return json.dumps(self.get_row(id))
 
     @llm_tool(
@@ -345,12 +425,10 @@ class BaseManager(dict):
         description='Delete an item, its children are moved to its parent',
         params={'id': 'Id of the item'},
         confirm=True,
+        display=lambda self, kind, id: f'**Delete {kind}:** {self.get_row(id)["name"]}',
     )
     def delete_item(self, id: int):
         self.get_row(id)
-        has_locked_col = self.db_connector.get_scalar(f"SELECT COUNT(*) FROM pragma_table_info('{self.table_name}') WHERE name = 'locked'") > 0
-        if has_locked_col and self.db_connector.get_scalar(f"SELECT locked FROM `{self.table_name}` WHERE id = ?", (id,)) == 1:
-            raise ValueError('Item is locked')
         self.delete(id)
 
     def get_cell(self, key, column):
@@ -554,21 +632,6 @@ def message_button(name):
     def decorator(cls):
         cls._ap_message_button = name
         return cls
-    return decorator
-
-
-def widget_button(name, **kwargs):
-    def decorator(obj):
-        obj._ap_widget_button = name
-        # if inspect.isclass(obj):
-        for key, value in kwargs.items():
-            setattr(obj, f'_ap_widget_button_{key}', value)
-        return obj
-        # else:
-        #     # If obj is a function/method, attach attributes to the function
-        #     # obj._ap_widget_button = name
-        #     obj._ap_widget_button_kwargs = kwargs.copy()
-        #     return obj
     return decorator
 
 
@@ -792,7 +855,7 @@ def try_parse_json(text):
         return False, {}
 
 
-# download_url_to_file moved to plugins.workflows.utils.download
+# download_url_to_file moved to plugins.workflows.members
 # to keep the aiofiles/aiohttp deps inside the workflows plugin.
 
 
@@ -854,9 +917,10 @@ def display_message_box(icon, text, title, buttons=(QMessageBox.Ok), custom_butt
     elif QMessageBox.Ok in buttons:
         msg.setDefaultButton(QMessageBox.Ok)
     msg.setWindowFlags(msg.windowFlags() | Qt.WindowStaysOnTopHint)
-    if custom_buttons:
-        for button_text, role in custom_buttons:
-            msg.addButton(button_text, role)
+    for button_text, target in custom_buttons or ():
+        button = msg.addButton(button_text, QMessageBox.ActionRole)
+        button.clicked.disconnect()  # keeps the box open
+        button.clicked.connect(target)
     # msg.addButton('Archive', QMessageBox.ActionRole)
     return exec_non_modal(msg)
 
@@ -925,7 +989,7 @@ def path_to_pixmap(paths, circular=False, diameter=30, opacity=1, def_avatar=Non
 
         pixmaps = []
         for path in paths:
-            pixmaps.append(path_to_pixmap(path, diameter=small_diameter, def_avatar=def_avatar))
+            pixmaps.append(path_to_pixmap(path, diameter=small_diameter, opacity=opacity, def_avatar=def_avatar))
 
         # Create a new QPixmap to hold all the stacked pixmaps
         stacked_pixmap = QPixmap(diameter, diameter)

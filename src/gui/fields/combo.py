@@ -1,8 +1,8 @@
-from PySide6.QtCore import QEvent, QSortFilterProxyModel
-from PySide6.QtGui import QStandardItem, QColor, Qt
+from PySide6.QtCore import QEvent, QPersistentModelIndex, QSize, QSortFilterProxyModel
+from PySide6.QtGui import QIcon, QStandardItem, QStandardItemModel, QColor, QPalette, Qt
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFrame,
-    QLabel, QLineEdit, QListView, QVBoxLayout,
+    QLineEdit, QListView, QStyle, QStyleOptionComboBox, QStylePainter, QVBoxLayout,
 )
 from utils import sql
 
@@ -143,12 +143,43 @@ class _FilterPopup(QFrame):
 
 @set_module_type('Fields')
 class BaseCombo(QComboBox):
+    """Keeps its items in its own model and leaves the QComboBox empty, as
+    Qt builds ~10 hidden popup widgets for a combo with items, and the
+    _FilterPopup replaces that popup."""
+    option_schema = [
+        {
+            'text': 'Allow new',
+            'key': 'f_allow_new',
+            'type': bool,
+            'default': False,
+            'tooltip': 'Accept values that are not in the items',
+        },
+        {
+            'text': 'Width',
+            'key': 'f_width',
+            'type': int,
+            'minimum': 0,
+            'maximum': 999,
+            'step': 10,
+            'default': 150,
+        },
+    ]
+
     def __init__(self, parent=None, **kwargs):
         super().__init__(parent)
         self.parent = parent
         self._filter_popup = None
+        self._model = None
+        self._current = QPersistentModelIndex()
+        self._removing_current = False
+        self._index_before_change = -1
+        self._index_before_reset = -1
+        self._shown_once = False
+        self._size_hint = None
+        self.setModel(QStandardItemModel(self))
         self.pinned_index = kwargs.pop('pinned_index', None)
         self.items = kwargs.pop('items', None)
+        self.item_icons = kwargs.pop('item_icons', {})
         self.query = kwargs.pop('query', None)
         self.table_name = kwargs.get('table_name', None)
         self.fetch_keys = kwargs.get('fetch_keys', ('name',))
@@ -172,8 +203,8 @@ class BaseCombo(QComboBox):
         self.currentIndexChanged.connect(self.on_index_changed)
 
     def showPopup(self):
-        if self._filter_popup and self._filter_popup.isVisible():
-            self._filter_popup.close()
+        if self._filter_popup:
+            self._filter_popup.deleteLater()
         self._filter_popup = _FilterPopup(self)
         self._filter_popup.show_below(self)
 
@@ -184,6 +215,175 @@ class BaseCombo(QComboBox):
 
     def wheelEvent(self, event):
         event.ignore()
+
+    def _model_signals(self, model):
+        return (
+            (model.rowsAboutToBeInserted, self._on_rows_about_to_change),
+            (model.rowsInserted, self._on_rows_inserted),
+            (model.rowsAboutToBeRemoved, self._on_rows_about_to_be_removed),
+            (model.rowsRemoved, self._on_rows_removed),
+            (model.modelAboutToBeReset, self._on_model_about_to_be_reset),
+            (model.modelReset, self._on_model_reset),
+            (model.dataChanged, self._on_data_changed),
+        )
+
+    def model(self):
+        return self._model
+
+    def setModel(self, model):
+        if self._model is not None:
+            for signal, slot in self._model_signals(self._model):
+                signal.disconnect(slot)
+            if self._model.parent() is self:
+                self._model.deleteLater()
+        self._index_before_reset = self.currentIndex()
+        self._model = model
+        for signal, slot in self._model_signals(model):
+            signal.connect(slot)
+        self._on_model_reset()
+
+    def _set_current(self, index, force=False):
+        old_index = self.currentIndex()
+        self._current = QPersistentModelIndex(self._model.index(index, 0))
+        index = self.currentIndex()
+        if force or index != old_index:
+            self.update()
+            self.currentIndexChanged.emit(index)
+            self.currentTextChanged.emit(self.currentText())
+
+    def _on_rows_about_to_change(self, parent, start, end):
+        self._index_before_change = self.currentIndex()
+
+    def _on_rows_inserted(self, parent, start, end):
+        if not self._current.isValid() and start == 0 and end + 1 == self.count():
+            self._set_current(0)
+        else:
+            self._emit_if_shifted()
+
+    def _on_rows_about_to_be_removed(self, parent, start, end):
+        self._on_rows_about_to_change(parent, start, end)
+        self._removing_current = start <= self.currentIndex() <= end
+
+    def _on_rows_removed(self, parent, start, end):
+        if self._removing_current:
+            self._set_current(min(start, self.count() - 1), force=True)
+        else:
+            self._emit_if_shifted()
+
+    def _emit_if_shifted(self):
+        self.update()
+        if self.currentIndex() != self._index_before_change:
+            self.currentIndexChanged.emit(self.currentIndex())
+
+    def _on_data_changed(self, top_left, bottom_right, roles):
+        self.update()
+
+    def _on_model_about_to_be_reset(self):
+        self._index_before_reset = self.currentIndex()
+
+    def _on_model_reset(self):
+        first_enabled = next(
+            (row for row in range(self.count())
+             if self._model.index(row, 0).flags() & Qt.ItemIsEnabled),
+            -1,
+        )
+        self._current = QPersistentModelIndex()
+        self._set_current(first_enabled, force=first_enabled != -1 or self._index_before_reset != -1)
+
+    def count(self):
+        return self._model.rowCount()
+
+    def addItems(self, texts):
+        for text in texts:
+            self.addItem(text)
+
+    def clear(self):
+        self._model.removeRows(0, self.count())
+
+    def itemData(self, index, role=Qt.UserRole):
+        return self._model.index(index, 0).data(role)
+
+    def itemText(self, index):
+        return self.itemData(index, Qt.DisplayRole) or ''
+
+    def findData(self, data, role=Qt.UserRole):
+        return next((row for row in range(self.count()) if self.itemData(row, role) == data), -1)
+
+    def findText(self, text):
+        return self.findData(text, Qt.DisplayRole)
+
+    def currentIndex(self):
+        return self._current.row() if self._current.isValid() else -1
+
+    def setCurrentIndex(self, index):
+        self._set_current(index)
+
+    def currentText(self):
+        return self.itemText(self.currentIndex())
+
+    def setCurrentText(self, text):
+        index = self.findText(text)
+        if index != -1:
+            self.setCurrentIndex(index)
+
+    def currentData(self, role=Qt.UserRole):
+        return self.itemData(self.currentIndex(), role)
+
+    def keyPressEvent(self, event):
+        step = {Qt.Key_Up: -1, Qt.Key_Down: 1}.get(event.key())
+        if step is None:
+            super().keyPressEvent(event)
+            return
+        row = self.currentIndex() + step
+        while 0 <= row < self.count() and not self._model.index(row, 0).flags() & Qt.ItemIsEnabled:
+            row += step
+        if 0 <= row < self.count():
+            self.setCurrentIndex(row)
+
+    def initStyleOption(self, option):
+        super().initStyleOption(option)
+        option.currentText = self.currentText()
+        icon = self.itemData(self.currentIndex(), Qt.DecorationRole)
+        if icon is not None:
+            option.currentIcon = icon
+
+    def paintEvent(self, event):
+        painter = QStylePainter(self)
+        painter.setPen(self.palette().color(QPalette.Text))
+        option = QStyleOptionComboBox()
+        self.initStyleOption(option)
+        painter.drawComplexControl(QStyle.CC_ComboBox, option)
+        painter.drawControl(QStyle.CE_ComboBoxLabel, option)
+
+    def showEvent(self, event):
+        if not self._shown_once:  # Qt's AdjustToContentsOnFirstShow
+            self._shown_once = True
+            self._size_hint = None
+            self.updateGeometry()
+        super().showEvent(event)
+
+    def sizeHint(self):
+        if not self.count():
+            return super().sizeHint()
+        if self._size_hint is None:
+            metrics = self.fontMetrics()
+            has_icons = [self.itemData(row, Qt.DecorationRole) is not None for row in range(self.count())]
+            content_width = max(
+                metrics.horizontalAdvance(self.itemText(row))
+                + (self.iconSize().width() + 4 if has_icon else 0)
+                for row, has_icon in enumerate(has_icons)
+            )
+            content_height = max(metrics.height(), 14) + 2
+            if any(has_icons):
+                content_height = max(content_height, self.iconSize().height() + 2)
+            option = QStyleOptionComboBox()
+            self.initStyleOption(option)
+            content_size = QSize(content_width, content_height)
+            self._size_hint = self.style().sizeFromContents(QStyle.CT_ComboBox, option, content_size, self)
+        return self._size_hint
+
+    def minimumSizeHint(self):
+        return self.sizeHint() if self.count() else super().minimumSizeHint()
 
     def load(self):
         with block_signals(self):
@@ -253,10 +453,12 @@ class BaseCombo(QComboBox):
         self.setCurrentIndex(index)
 
     def addItem(self, text, data=None):
-        if data is None:
-            super().addItem(str(text))
-        else:
-            super().addItem(str(text), data)
+        item = QStandardItem(str(text))
+        if data is not None:
+            item.setData(data, Qt.UserRole)
+        if self.item_icons and data in self.item_icons:
+            item.setIcon(QIcon(self.item_icons[data]))
+        self._model.appendRow(item)
 
     # def addItem(self, *args):
     #     with block_signals(self):

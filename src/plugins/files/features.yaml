@@ -1,0 +1,185 @@
+desc: A file browser page, and the FileTree widget it's built on, which other
+  pages reuse (such as a project's Files tab).
+Files page:
+  desc: Browses the computer from the home folder, with the folder tree and
+    bookmarks on the left and the current folder's contents in a details list
+    on the right.
+Navigation:
+  path bar:
+    desc: Shows the current folder. Typing a path and pressing Enter goes there,
+      expanding `~` to the home folder.
+  missing path:
+    desc: Going to a path that doesn't exist shows an error and stays in the
+      current folder.
+  path to a file:
+    desc: Going to a file's path opens its folder and selects the file.
+  home button:
+    desc: The Home button beside the path bar goes to the home folder.
+  back and forward:
+    desc: Back and Forward walk through the visited folders, keeping the path
+      bar in sync, and are disabled at either end of the history.
+  forward history dropped:
+    desc: Going to a new folder after going back drops the folders that were
+      ahead of it.
+  up:
+    desc: Up goes to the parent folder, and is disabled at the root of the file
+      system.
+  open folder:
+    desc: Double-clicking a folder in the list opens it.
+  folder tree:
+    desc: The tree on the left shows the folders under the root. Selecting one
+      opens it in the list, and as you navigate the tree selects the current
+      folder, expanding its parents.
+  bookmarks:
+    desc: Home, Desktop, Documents, Downloads and the main system folders are
+      listed when they exist. Clicking one opens it.
+  fixed directory:
+    desc: A tree fixed to its folder hides the path bar, the Back, Forward and
+      Up buttons and the bookmarks, and double-clicking a folder doesn't open
+      it.
+File list:
+  columns:
+    desc: Shows each item's name, size, type (such as `TXT File`, `File` or
+      `Folder`) and date modified.
+  sorting:
+    desc: Clicking a column header sorts by it, and clicking it again reverses
+      the order. Folders always stay above files.
+  search:
+    desc: The Search files box filters the list by name, ignoring case.
+  status bar:
+    desc: Selecting items shows how many folders and files the folder has, and
+      what's selected, with a single file's size.
+  live updates:
+    desc: Files added or removed on disk show up in the list without
+      refreshing, keeping the selection.
+  big folders:
+    desc: Big folders load 200 items at a time as you scroll, so they open
+      quickly.
+  open file:
+    desc: Double-clicking a file opens it in the system's default app.
+File operations:
+  new folder:
+    desc: The New Folder button asks for a name and creates the folder in the
+      current folder.
+  new folder cancel:
+    desc: Cancelling, or leaving the name empty, creates nothing.
+  new folder exists:
+    desc: A name that's already taken shows an error.
+  rename:
+    desc: Rename asks for a new name, filled in with the current one, and
+      renames the file or folder.
+  rename to existing name:
+    desc: Renaming to a name that's already taken shows an error and changes
+      nothing.
+  rename cancel:
+    desc: Cancelling, or keeping the same name, changes nothing.
+  delete:
+    desc: Delete asks for confirmation, naming the item, then deletes the file,
+      or the folder with everything in it.
+  delete cancel:
+    desc: Answering No keeps the item.
+  delete several:
+    desc: Deleting several selected items asks once, saying how many there
+      are.
+  delete key:
+    desc: The Delete key deletes the selected items, after confirmation.
+  copy and paste:
+    desc: Copy (Ctrl+C) and Paste (Ctrl+V) copy files and folders into the
+      current folder. A name that's taken gets ` (copy)`, then ` (copy 2)` and
+      so on.
+  cut and paste:
+    desc: Cut (Ctrl+X) and Paste move them. A cut can only be pasted once.
+  cut onto existing name:
+    desc: Moving an item where one of the same name already exists is refused
+      with an error.
+  paste into folder:
+    desc: Paste Into, in a folder's menu, pastes into that folder.
+  paste folder into itself:
+    desc: Pasting a folder into itself or one of its subfolders is refused with
+      an error.
+Context menu:
+  item menu:
+    desc: Right-clicking an item offers Open (files only), Rename, Copy, Cut,
+      Paste Into (folders only, disabled with nothing to paste), Select All,
+      Delete and Properties.
+  background menu:
+    desc: Right-clicking empty space offers Paste (disabled with nothing to
+      paste), New Folder and Refresh.
+  whole selection:
+    desc: With several items selected, right-clicking one of them acts on all
+      of them.
+  select all:
+    desc: Select All selects every item in the list.
+  properties:
+    desc: Properties shows the item's name, location, type, size, dates and
+      permissions. A folder's size is added up from its files.
+  folder tree menu:
+    desc: The same menu is available on the folders in the tree.
+Options menu:
+  show files in tree:
+    desc: Shows files in the tree as well, hiding the list. Selecting a file in
+      the tree previews it.
+  show hidden files:
+    desc: Shows the files and folders starting with a dot, which are hidden by
+      default.
+  find in files:
+    desc: Swaps the folder tree for a box that searches the text of the files
+      under the root as you type, ignoring case.
+    results:
+      desc: Matches are grouped by file, with each matching line and its number,
+        under a count of results and files, or 'No results'.
+    open result:
+      desc: Clicking a matching line opens its file at that line.
+    skipped files:
+      desc: Binary files, very large files, hidden files (unless shown) and
+        dependency folders like `node_modules` aren't searched.
+    clear:
+      desc: Clearing the box clears the results, and unticking the option
+        brings the folder tree back.
+Preview:
+  open file:
+    desc: Selecting a file opens it below the list in a tab, with the studio for
+      its type. Files without a studio aren't opened.
+  preview tab:
+    desc: A file opened by selecting it gets an italic preview tab, which the
+      next selected file replaces.
+  pin tab:
+    desc: Double-clicking a preview tab, or editing its file, keeps it open as
+      a normal tab.
+  already open:
+    desc: Selecting a file that's already open switches to its tab.
+  close tab:
+    desc: Tabs can be closed, and closing the last one shows the recent files
+      again.
+  recent files:
+    desc: With no file open, the preview lists the most recently changed files
+      under the root that a studio can open, with their folder and how long
+      ago they changed. Clicking one opens it.
+    none:
+      desc: Shows 'No recent files' when there aren't any.
+    skipped:
+      desc: Hidden files and folders, and dependency folders like
+        `node_modules`, are left out.
+    time ago:
+      desc: Times read like 'just now', '5 mins ago', '1 hour ago' or '3 days
+        ago', and a date after 30 days.
+Extensions:
+  desc: Widget modules extending FileTreeExtension add to every file tree, with
+    their own toolbar widget, item colours, context menu items and options,
+    and are refreshed whenever the tree navigates.
+Page state:
+  desc: The current folder, selected file, expanded folders and open tabs are
+    saved with the page path and restored when the page is opened again.
+Agent tools:
+  list_directory():
+    desc: Lists a directory's entries, folders first with a trailing `/`. Paths
+      are absolute or relative to the current folder.
+  select():
+    desc: Selects a file or folder. Files open in a preview tab, and folders are
+      opened.
+  invalid paths:
+    desc: A path outside the root folder, a missing path, or listing a file,
+      returns an error to the agent and shows it.
+  view_ui():
+    desc: Describes the tree to the agent with its tools, current folder and
+      open files, marking the current one.

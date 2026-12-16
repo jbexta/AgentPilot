@@ -1,0 +1,36 @@
+desc: A PostgreSQL database connector, with a pool of connections shared
+  safely between threads, that behaves like the SQLite one.
+PostgresConnector:
+  desc: Registered as the `postgres` connector, with the query methods every
+    connector has.
+  connection config:
+    desc: The host, database, user, password and port come from the arguments,
+      else the `DB_HOST`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` and `DB_PORT`
+      environment variables, defaulting to `localhost` and port 5432. Unset
+      values are left out.
+  connection pool:
+    desc: The pool is created on first use, with up to 30 connections by
+      default. Each connection autocommits and is given back after a query.
+  retries:
+    desc: A connection that fails is retried up to 3 times, waiting twice as
+      long each time, before the error is raised. A broken connection is
+      closed rather than given back.
+  execute():
+    desc: Runs a statement. An INSERT returns the new row's id, like SQLite's
+      last row id, by adding `RETURNING id` when it has no RETURNING. Other
+      statements return the number of rows changed.
+  get_results():
+    desc: Returns the rows, the first column as a list, the first two columns
+      as a dict, the first row as a dict by column name, or the first row.
+      The first row ones give nothing when there are no rows. Column names
+      can be returned too.
+  get_scalar():
+    desc: Returns the first value of the first row, or the whole first row,
+      or nothing when there are no rows. The value can be parsed as JSON. Any
+      other return type is an error.
+  query errors:
+    desc: An error in a query is logged with the query and its parameters, and
+      raised.
+  disconnect():
+    desc: Closes every pooled connection and drops the pool, so the next query
+      makes a new one. Does nothing when there's no pool.

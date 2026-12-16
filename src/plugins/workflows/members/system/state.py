@@ -1,5 +1,3 @@
-from typing import Dict, Any
-
 from gui import system
 from plugins.workflows.members import Member
 from utils.helpers import set_module_type
@@ -23,15 +21,13 @@ class SetVariable(Member):
             },
         }
 
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
-        self.receivable_function = None
 
-    async def run(self):
+    async def receive(self):
         name = self.config.get('variable', '').strip()
         if not name:
             raise ValueError('Set Variable needs a variable name')
         value = await self.format_config_value('value')
         system.manager.variables[name] = value
-        self.workflow.save_message('sys', f'Set `{name}` to: {value}', self.full_member_id())
-        yield 'SYS', 'SKIP'  # todo not needed anymore
+        content = f'Set `{name}` to: {value}'
+        yield 'sys', content
+        self.save_output('sys', content)

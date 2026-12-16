@@ -44,7 +44,7 @@
     "Effort": "Inspanning",
     "Max budget": "Max. budget",
     "Stop the turn once it costs this many USD.": "Stop de beurt zodra deze zoveel USD kost.",
-    "Force subscription login": "Abonnementslogin afdwingen",
+    "Use subscription login": "Abonnementslogin afdwingen",
     "Ignore API keys and bill your own Claude subscription login instead.": "API-sleutels negeren en in plaats daarvan je eigen Claude-abonnement belasten.",
     "Verbatim prompts": "Letterlijke prompts",
     "Send prompts as written: no @path file expansion or slash commands.": "Prompts verzenden zoals geschreven: geen @pad-bestandsuitbreiding of slash-opdrachten.",

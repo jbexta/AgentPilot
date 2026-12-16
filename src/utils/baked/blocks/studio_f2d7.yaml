@@ -20,21 +20,24 @@ config:
 
         ## 1. Module types (controllers)
         *   `studios` → `studios/`: VideoStudio, ImageStudio, TextStudio (the finance plugin adds H5Studio).
-        *   `image_tools` → `tools/image/`: `CanvasTool` subclasses (Brush, Eraser, Fill, Eyedropper, Move). The canvas passes mouse events to the active tool.
+        *   `image_tools` → `tools/image/`: `CanvasTool` subclasses (`tools/image/base.py`), one per image studio tool: move, marquees, lassos, magic wand, crop, eyedropper, brush, clone stamp, eraser, gradient, paint bucket, blur/sharpen, dodge/burn, type, shapes, hand, zoom, and Free Transform. The canvas sends them pointer and key events in document coordinates, and their `options` build the options bar.
         *   `image_effects`, `audio_effects` → `effects/`: e.g. Greyscale, Pitch.
         *   `audio_operations`, `video_operations`, `image_operations`, `text_operations`, `3d_operations` → `operations/`: AI operations that subclass `BaseOperation(studio, clips_to_modify)`, e.g. **Transcribe** (audio/video to SRT subtitles using an STT model).
+        *   `gui_utils` → `gui_utils/`: the image studio's document model and dialogs.
+        *   `utils` → `utils/`: the image studio's pixel operations.
 
         ## 2. Studios
         *   `VideoStudio` (`studios/video_studio.py`): a Kdenlive-like editor with a multi-track timeline (`TimelineView`/`TimelineScene`), a preview with movable/resizable/rotatable clips, playback driven by a master-clock worker, MoviePy decoding, a multi-clip `_AudioPlayer`, and render dialogs.
             *   `MediaCollectionPanel`: a global library of scenes and characters stored on disk under `collections/<category>/<item>/`.
             *   `StoryboardPanel`: the project's shot list, saved in the `.agpm` project file under `storyboard`.
-        *   `ImageStudio`: layer-based editor with blend modes, brush settings, a canvas, and layers and properties panels.
+        *   `ImageStudio` (`studios/image_studio.py`): a Photoshop-like layer editor with a toolbar, options bar, canvas, Color/Layers/History panels and File/Edit/Image/Layer/Select/Filter/View menus. Its helpers:
+            *   `gui_utils/image_document.py`: `Document` (size, layers, active layer, selection mask, colours), `Layer` (RGBA numpy pixels with straight alpha, offset, opacity, blend mode, lock), the QPainter compositor, and `History`.
+            *   `gui_utils/image_dialogs.py`: the schema-built dialog used for adjustments and filters, with live preview, and the Curves, histogram and anchor widgets.
+            *   `utils/image_ops.py`: numpy pixel operations (painting, flood fill, adjustments, filters).
         *   `TextStudio`: a code editor with line numbers, syntax highlighting, and search/replace.
 
-        ## 3. Undo (`actions/`)
-        Each studio has its own **in-memory** `UndoHistory`, modelled on `core.actions.base`. Actions hold live objects, so the history is never saved.
-        *   `LayerEditAction`: pixel or position change to a single layer.
-        *   `LayerStructureAction`: document-level changes (layer order, add/delete, properties). Rapid edits are merged via `merge_key`.
+        ## 3. Image history
+        The image studio's `History` is a list of document snapshots, one per step, as in Photoshop's History panel. Snapshots share pixel arrays, so a pixel array held by history is never edited in place: edits replace `layer.pixels` or call `layer.detach()` first. It keeps the last 50 steps within 1.5 GB of pixels.
 
         ## 4. Pages
         `Page_Videos` (page_type `any`) is the VideoStudio as a page.

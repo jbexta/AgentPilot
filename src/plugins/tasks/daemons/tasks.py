@@ -2,21 +2,14 @@ import asyncio
 import json
 import logging
 import re
-import uuid
 from typing import Dict
-from itertools import islice
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 
-from PySide6.QtCore import QObject, Signal, Slot
 from PySide6.QtWidgets import QMessageBox
-from dateutil.rrule import rrulestr
-from dateutil.tz import tzlocal
+from plugins.tasks.schedule import rule_for, occurrences, task_zone
 
 from utils import sql
 from utils.helpers import display_message
-from utils.sql import define_table
-
-define_table('tasks')
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +25,7 @@ class TasksDaemon:
         # that double-fired when an external load() interleaved with
         # on_task_finished.
         self._task_loops: Dict[str, asyncio.Task] = {}
+        self._loop_zones = {}
         self._loop_rrules: Dict[str, str] = {}
         self._running = False
 
@@ -50,8 +44,10 @@ class TasksDaemon:
                 task.cancel()
         self._task_loops.clear()
         self._loop_rrules.clear()
+        self._loop_zones.clear()
 
     async def load(self):
+        sql.define_table('tasks')
         self.task_names = sql.get_results("""
             SELECT
                 uuid,
@@ -86,6 +82,7 @@ class TasksDaemon:
                 rrule_str = match.group(1).strip()
             active_rrules[task_id] = rrule_str
 
+        zones = {key: config.get("schedule_zone") for key, config in self.task_configs.items()}
         # Stop loops for removed tasks or tasks whose rrule changed
         for task_id in list(self._task_loops.keys()):
             loop_task = self._task_loops[task_id]
@@ -95,12 +92,14 @@ class TasksDaemon:
                 del self._task_loops[task_id]
                 self._loop_rrules.pop(task_id, None)
                 continue
-            if self._loop_rrules.get(task_id) != active_rrules[task_id]:
+            if (self._loop_rrules.get(task_id) != active_rrules[task_id]
+                    or self._loop_zones.get(task_id) != zones.get(task_id)):
                 if not loop_task.done():
                     loop_task.cancel()
                 del self._task_loops[task_id]
                 self._loop_rrules.pop(task_id, None)
 
+        self._loop_zones = zones
         # Start loops for new or restarted tasks
         for task_id, rrule_str in active_rrules.items():
             if task_id in self._task_loops and not self._task_loops[task_id].done():
@@ -115,18 +114,28 @@ class TasksDaemon:
     async def _task_loop(self, task_uuid, rrule_str):
         """Run a single task on its rrule schedule until cancelled."""
         try:
-            rule = rrulestr(rrule_str)
+            rule = rule_for(rrule_str, self._loop_zones.get(task_uuid), datetime.now(timezone.utc))
         except Exception as e:
             logger.error("Error parsing rrule for task %s: %s", task_uuid, e)
             return
-        if rule._dtstart.tzinfo is None:
-            rule = rule.replace(dtstart=rule._dtstart.replace(tzinfo=tzlocal()))
 
+        stream = rule.xafter(datetime.now(timezone.utc))
+        previous = None
         while self._running:
-            now = datetime.now(timezone.utc)
-            next_occurrence = next(rule.xafter(now, inc=False, count=1), None)
-            if not next_occurrence:
+            try:
+                occurrence = await asyncio.to_thread(next, stream, None)
+            except (ValueError, TypeError, OverflowError) as exc:
+                logger.error('Invalid task schedule %s (%s)', task_uuid, type(exc).__name__)
                 return
+            if occurrence is None or not self._running:
+                return
+            next_occurrence = occurrence.astimezone(timezone.utc)
+            # A spring-forward gap can map two wall times to the same instant.
+            if previous is not None and next_occurrence <= previous:
+                continue
+            previous = next_occurrence
+            if next_occurrence < datetime.now(timezone.utc) - timedelta(seconds=1):
+                continue
             try:
                 # asyncio.sleep can wake up slightly before the target time
                 # (observed ~40ms early). If we don't re-check, the next
@@ -143,15 +152,15 @@ class TasksDaemon:
             if not self._running:
                 return
             try:
-                result = await self.run_task_async(task_uuid)
-                logger.info('Task %s completed with result: %s', task_uuid, result)
+                await self.run_task_async(task_uuid)
+                logger.info('Task %s completed', task_uuid)
             except asyncio.CancelledError:
                 return
             except Exception as e:
+                logger.error('Task %s failed (%s)', task_uuid, type(e).__name__)
                 await self.on_task_error(str(e))
 
     async def on_task_error(self, error):
-        logger.error('Task error: %s', error)
         display_message(
             message=f'Task error: {error}',
             icon=QMessageBox.Warning,
@@ -162,45 +171,27 @@ class TasksDaemon:
         return await self.system.tasks.run_scheduled(task_id)
 
 
-    def list_tasks_per_day(self):
+    def list_tasks_per_day(self, begin=None, end=None, zone=None, *, times=None, cancelled=None):
+        zone = zone or task_zone()
+        begin = begin or datetime.now(zone).replace(hour=0, minute=0, second=0, microsecond=0)
+        end = end or begin + timedelta(days=42)
         date_occurrences = {}
-        now = datetime.now(timezone.utc)
-
-        for task_id, config in self.task_configs.items():
-            rrule_str = config.get('rrule', None)
-            if not rrule_str or rrule_str == '':
+        for task_id, config in list(self.task_configs.items()):
+            if cancelled is not None and cancelled.is_set():
+                break
+            text = config.get('rrule', '')
+            if not text:
                 continue
-
-            # Strip <answer> tags if present (AI block output artifact)
-            match = re.search(r'<answer>(.*?)</answer>', rrule_str, re.DOTALL)
+            match = re.search(r'<answer>(.*?)</answer>', text, re.DOTALL)
             if match:
-                rrule_str = match.group(1).strip()
-
+                text = match[1].strip()
             try:
-                rule = rrulestr(rrule_str)
-            except Exception as e:
-                logger.error("Error parsing rrule for task %s: %s", task_id, e)
-                continue
-            if rule._dtstart.tzinfo is None:
-                rule = rule.replace(dtstart=rule._dtstart.replace(tzinfo=tzlocal()))
-
-            try:
-                max_occurrences = 10000
-                half_count = max_occurrences // 2
-
-                before = list(islice(rule.between(rule._dtstart, now, inc=True) or [], half_count))
-                after = list(rule.xafter(dt=now, inc=False, count=half_count + max_occurrences % 2))
-
-                before.reverse()
-                occurrences = before + after
-                for occ in occurrences:
-                    date = occ.date()
-                    if date not in date_occurrences:
-                        date_occurrences[date] = set()
-                    date_occurrences[date].add(task_id)
-
-            except Exception as e:
-                logger.error("Error generating occurrences for task %s: %s", task_id, e)
-                continue
-
+                for local in occurrences(text, config.get('schedule_zone'), begin, end, zone):
+                    if cancelled is not None and cancelled.is_set():
+                        break
+                    date_occurrences.setdefault(local.date(), set()).add(task_id)
+                    if times is not None:
+                        times[local.date(), task_id] = local
+            except (ValueError, TypeError, OverflowError) as exc:
+                logger.error("Invalid schedule for task %s: %s", task_id, exc)
         return dict(sorted(date_occurrences.items()))

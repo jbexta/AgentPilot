@@ -124,7 +124,7 @@ class DownloadUrlSettings(ConfigFields):
                 'text': 'URL',
                 'key': 'url',
                 'type': str,
-                'placeholder_text': 'Enter URL...',
+                'placeholder': 'Enter URL...',
                 'label_position': None,
                 'stretch_x': True,
                 'default': '',
@@ -171,38 +171,5 @@ class DownloadUrlSettings(ConfigFields):
             self.download_wgt.setEnabled(True)
 
     def _run_ytdlp(self, url, output_dir):
-        """Run yt-dlp download synchronously."""
-        import yt_dlp
-
-        downloaded_files = []
-
-        def progress_hook(d):
-            if d['status'] == 'finished':
-                filepath = d.get('filename', '')
-                if filepath:
-                    downloaded_files.append(filepath)
-
-        ydl_opts = {
-            'quiet': True,
-            'no_warnings': True,
-            'outtmpl': os.path.join(
-                output_dir, '%(title)s.%(ext)s'
-            ),
-            'format': self.ydl_format,
-            'extractor_args': {
-                'youtube': {
-                    'player_client': ['android', 'web'],
-                },
-            },
-            'progress_hooks': [progress_hook],
-        }
-        if self.merge_output_format:
-            ydl_opts['merge_output_format'] = self.merge_output_format
-
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(url, download=True)
-            filepath = ydl.prepare_filename(info)
-            if not os.path.exists(filepath) \
-                    and downloaded_files:
-                filepath = downloaded_files[-1]
-        return filepath
+        from plugins.workflows.utils.media_download import download_stream
+        return download_stream(url, output_dir, self.ydl_format, self.merge_output_format)

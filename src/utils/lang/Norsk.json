@@ -44,7 +44,7 @@
     "Effort": "Innsats",
     "Max budget": "Maks. budsjett",
     "Stop the turn once it costs this many USD.": "Stopp turen når den koster så mange USD.",
-    "Force subscription login": "Tving abonnementspålogging",
+    "Use subscription login": "Tving abonnementspålogging",
     "Ignore API keys and bill your own Claude subscription login instead.": "Ignorer API-nøkler og belast ditt eget Claude-abonnement i stedet.",
     "Verbatim prompts": "Ordrette prompter",
     "Send prompts as written: no @path file expansion or slash commands.": "Send prompter slik de er skrevet: ingen @sti-filutvidelse eller skråstrekkommandoer.",

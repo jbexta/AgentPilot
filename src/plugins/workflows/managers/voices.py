@@ -2,7 +2,6 @@ import json
 
 from utils import sql
 from utils.helpers import BaseManager, convert_model_json_to_obj
-from utils.media import play_file
 from plugins.workflows.utils.workflows import compute_workflow_async
 
 
@@ -204,9 +203,3 @@ class VoiceManager(BaseManager):
             return json.loads(result).get('filepath')
         except json.JSONDecodeError:
             raise ValueError(result)
-
-    async def speak_async(self, voice_name, text, blocking=False):
-        filepath = await self.generate_async(voice_name, text)
-        if filepath:
-            play_file(filepath, blocking=blocking, interrupt=False)
-        return filepath

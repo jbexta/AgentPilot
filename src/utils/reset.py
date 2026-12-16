@@ -7,8 +7,8 @@ import sys
 from PySide6.QtWidgets import QMessageBox
 
 from gui import system
-from utils import sql
-from utils.helpers import display_message_box, get_id_from_folder_path, get_module_type_folder_id, hash_config
+from utils import module_cipher, sql
+from utils.helpers import display_message_box, get_id_from_folder_path, get_module_type_folder_id
 
 
 def reset_application(force=False, preserve_audio_msgs=False, bootstrap=True, reset_models_=True, reset_tos=True):  # todo temp preserve_audio_msgs
@@ -98,9 +98,14 @@ def reset_application(force=False, preserve_audio_msgs=False, bootstrap=True, re
         else:
             sql.execute(f"DROP TABLE {table}")
 
+    # Managers define their table when they're built, not when loaded
+    for manager in vars(system.manager).values():
+        if getattr(manager, 'table_name', None):
+            sql.define_table(manager.table_name)
+
     sql.execute("""
         DELETE FROM settings
-        WHERE `field` NOT IN ('app_version', 'app_config', 'accepted_tos', 'my_uuid', 'pinned_pages', 'enhancement_blocks',
+        WHERE `field` NOT IN ('app_version', 'app_config', 'accepted_tos', 'my_uuid', 'pinned_pages',
                               'window_size', 'page_path', 'page_editor')
     """)
 
@@ -336,10 +341,6 @@ def reset_application(force=False, preserve_audio_msgs=False, bootstrap=True, re
     sql.execute("UPDATE settings SET value = json(?) WHERE `field` = 'pinned_pages'", (json.dumps(['blocks', 'tools']),))
     sql.execute("UPDATE settings SET value = '{}' WHERE `field` IN ('window_size', 'page_path')")
     sql.execute("UPDATE settings SET value = 'null' WHERE `field` = 'page_editor'")
-    sql.execute("UPDATE settings SET value = json(?) WHERE `field` = 'enhancement_blocks'",
-                (json.dumps({
-                    'main_input': ['2637891c-69ba-4f41-bc54-c4c26f32bc66']
-                }),))
 
     if audio_msgs:
         values_list = []
@@ -385,6 +386,16 @@ def create_blank_db():
     )
     from utils.process import restart_app
     restart_app()
+
+
+def reset_tos():
+    sql.execute("UPDATE settings SET value = '0' WHERE `field` = 'accepted_tos'")
+    sql.execute("DELETE FROM settings WHERE `field` = 'completed_welcome'")
+    display_message_box(
+        icon=QMessageBox.Information,
+        title="TOS reset",
+        text="The welcome screen and TOS will show on the next startup."
+    )
 
 
 # BAKED_DOC_PATHS = {
@@ -463,13 +474,13 @@ def run_bake_block_maps(config, button, finished_callback=None):
         if row.get('block') and row.get('path')
     ]
     if not mappings:
-        display_message('No block maps to bake.')
+        display_message('No block maps to write.')
         return
 
     reply = display_message_box(
         icon=QMessageBox.Question,
-        title='Bake Block Maps',
-        text=f'Bake {len(mappings)} block map(s)?',
+        title='Write Block Maps',
+        text=f'Write {len(mappings)} block map(s)?',
         buttons=QMessageBox.Yes | QMessageBox.No,
     )
     if reply != QMessageBox.Yes:
@@ -482,11 +493,11 @@ def run_bake_block_maps(config, button, finished_callback=None):
         try:
             errors = future.result()
             if errors:
-                msg = 'Bake completed with errors:\n' + '\n'.join(errors)
+                msg = 'Write completed with errors:\n' + '\n'.join(errors)
             else:
-                msg = 'Bake completed successfully.'
+                msg = 'Write completed successfully.'
         except Exception as e:
-            msg = f'Bake failed: {e}'
+            msg = f'Write failed: {e}'
 
         button.setEnabled(True)
         display_message(msg)
@@ -499,8 +510,8 @@ def run_bake_block_maps(config, button, finished_callback=None):
 
 def bootstrap_app():
     bootstrap_entities()
-    bootstrap_modules()
-    delete_stale_modules()
+    # bootstrap_modules()
+    # delete_stale_modules()
     # pass
 
 
@@ -558,25 +569,6 @@ def bootstrap_entities():
                 )
 
 
-def split_module_source_description(module_source):
-    """Split module source into description and data, description is the triple `"` block at the top of the file"""
-
-    description = ""
-    if module_source.strip().startswith('"""'):
-        description = module_source.split('"""')[1].strip()
-        # to get the data, we need to find the location of the second `"""`
-        second_quote_index = module_source.find('"""', module_source.find('"""') + 1)
-        data = module_source[second_quote_index + 3:]
-        first_newline_index = data.find('\n')
-        if first_newline_index == -1:
-            data = ""
-        else:
-            data = data[first_newline_index:].strip('\n')
-    else:
-        data = module_source
-    return description, data
-
-
 def bootstrap_modules():
     def add_module(module_class, module_name, module_type, bake_mode='FILE', extra_imports=''):
         # module_file = module_class.__module__
@@ -588,10 +580,8 @@ def bootstrap_modules():
         if extra_imports:
             module_source = f'{extra_imports}\n{module_source}'
 
-        description, module_source = split_module_source_description(module_source)
         config = {
             "name": module_name,
-            "description": description,
             "data": module_source,
             "load_on_startup": True,
         }
@@ -600,7 +590,6 @@ def bootstrap_modules():
             config=config,
             module_type=module_type,
             baked=1,
-            locked=1,
             skip_load=True,
         )
 
@@ -650,7 +639,7 @@ def reset_table(table_name, item_configs=None, folder_type=None, folder_items=No
     folders_ids = {}
     if folder_type:
         if delete_existing:
-            sql.execute(f'DELETE FROM folders WHERE type = "{folder_type}" AND locked != 1')  # todo locked
+            sql.execute(f'DELETE FROM folders WHERE type = "{folder_type}"')
 
         for folder, blocks in folder_items.items():
             folder_id = sql.get_scalar(f'SELECT id FROM folders WHERE `name` = "{folder}" AND `type` = "{folder_type}" LIMIT 1')
@@ -724,6 +713,8 @@ def reset_table(table_name, item_configs=None, folder_type=None, folder_items=No
 
     if statements:
         sql.execute_many(statements)
+    if table_name in module_cipher.ENCRYPTED_TABLES:
+        module_cipher.encrypt_plaintext_rows(table_name)
 
 
 def ensure_system_folders():
@@ -753,7 +744,7 @@ def ensure_system_folders():
             SELECT 
                 name
             FROM folders
-            WHERE locked = 1 AND type = ?
+            WHERE type = ? AND parent_id IS NULL
         """, (folder_type,), return_type='list')
 
         ordr = 0
@@ -767,12 +758,12 @@ def ensure_system_folders():
             exists = folder_name in ex_type_folders
             if not exists:
                 sql.execute("""
-                    INSERT INTO folders (`name`, `type`, `config`, `ordr`, `locked`, `expanded`, `parent_id`) 
-                    VALUES (?, ?, ?, ?, ?, ?, ?)""", (folder_name, folder_type, config, ordr, 1, 0, None)
+                    INSERT INTO folders (`name`, `type`, `config`, `ordr`, `expanded`, `parent_id`)
+                    VALUES (?, ?, ?, ?, ?, ?)""", (folder_name, folder_type, config, ordr, 0, None)
                 )
                 parent_id = sql.get_scalar("SELECT MAX(id) FROM folders")
             else:
-                parent_id = sql.get_scalar("SELECT id FROM folders WHERE `name` = ? AND `type` = ? AND `locked` = 1 LIMIT 1",
+                parent_id = sql.get_scalar("SELECT id FROM folders WHERE `name` = ? AND `type` = ? AND parent_id IS NULL LIMIT 1",
                                         (folder_name, folder_type))
                 sql.execute("""
                     UPDATE folders
@@ -809,7 +800,8 @@ async def scrape_models():
     apis = sql.get_results("SELECT name, provider_plugin, config, pinned FROM apis", return_type='rows')
     rows = sql.get_results("SELECT a.name, m.name, m.kind, m.config, m.schema_plugin, m.ordr, m.pinned, "
                            "json_extract(m.metadata,'$.input_schema'), m.provider_plugin "
-                           "FROM models m JOIN apis a ON m.api_id = a.id", return_type='rows')
+                           "FROM models m JOIN apis a ON m.api_id = a.id "
+                           "WHERE COALESCE(m.provider_plugin, '') != 'local'", return_type='rows')
     models = [r[:7] + (json.loads(r[7]) if r[7] else None, r[8]) for r in rows]
 
     # Collapse case-variant provider rows (e.g. litellm's 'Openai' vs curated 'OpenAI')
@@ -829,7 +821,8 @@ async def scrape_models():
         json.dump({'apis': apis, 'models': models}, f, indent=2)
 
 
-def reset_models(preserve_keys=True):
+def reset_models(preserve_keys=True, provider=None):
+    """Reset the APIs and models from models.json, or only `provider`'s models and their APIs."""
     api_key_vals = {}
     if preserve_keys:
         api_key_vals = sql.get_results("SELECT LOWER(name), api_key FROM apis WHERE api_key != ''", return_type='dict')
@@ -837,6 +830,10 @@ def reset_models(preserve_keys=True):
     base = os.path.join(sys._MEIPASS, 'utils') if getattr(sys, 'frozen', False) else os.path.dirname(__file__)
     with open(os.path.join(base, 'models.json')) as f:
         data = json.load(f)
+    if provider:
+        data['models'] = [m for m in data['models'] if m[8] == provider]
+        api_names = {m[0].lower() for m in data['models']}
+        data['apis'] = [a for a in data['apis'] if a[0].lower() in api_names]
 
     reset_table('apis', {(('name', a[0]), ('provider_plugin', a[1]), ('pinned', a[3])): json.loads(a[2] or '{}') for a in data['apis']}, delete_existing=False, case_insensitive=True)
     # Case-insensitive api-name lookup so models referencing a case-variant provider
@@ -857,6 +854,7 @@ def reset_models(preserve_keys=True):
         'wavespeed': '$WAVESPEED_API_KEY',
         'sonauto': '$SONAUTO_API_KEY',
         'seedance': '$ARK_API_KEY',
+        'typesafe': '$TYPESAFE_API_KEY',
     }
     for name, key in default_api_key_vals.items():
         if name not in api_key_vals:

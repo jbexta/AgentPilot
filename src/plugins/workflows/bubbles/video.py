@@ -3,7 +3,6 @@ from PySide6.QtWidgets import QWidget, QLabel, QSizePolicy
 from gui.media_previews.video import VideoPreview
 from gui.gui_utils.layouts import CVBoxLayout
 from utils.helpers import get_json_value
-from utils import sql
 from gui import system
 
 

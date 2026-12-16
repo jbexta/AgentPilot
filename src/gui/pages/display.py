@@ -24,6 +24,7 @@ THEME_KEYS = (
     'widget_style',
     'scrollbars',
     'corner_radius',
+    'window_margin',
 )
 class ThemeTile(QPushButton):
     """The theme name above a miniature window drawn in its colors."""
@@ -34,6 +35,7 @@ class ThemeTile(QPushButton):
                        if key.endswith('_color') or key.startswith('accent_color')}
         self.selected = False
         self.setFixedSize(150, 112)
+        self.setFlat(True)
         self.setCursor(Qt.PointingHandCursor)
 
     def set_selected(self, selected):
@@ -125,6 +127,8 @@ class Page_Display_Settings(ConfigJoined):
             tooltip='Save current theme',
             size=22,
         )
+        self.btn_delete_theme.setProperty('borderless', True)
+        self.btn_save_theme.setProperty('borderless', True)
         button_layout.addWidget(self.btn_delete_theme)
         button_layout.addWidget(self.btn_save_theme)
         button_layout.addStretch(1)
@@ -250,7 +254,7 @@ class Page_Display_Settings(ConfigJoined):
         def get_theme_display_config(self, theme_name):
             display_fields = self.parent.widgets[1]
             defaults = {
-                convert_to_safe_case(param['text'].lower()): param['default']
+                convert_to_safe_case(param['text'].lower()): param.get('default')
                 for param in display_fields.schema
             }
             theme_config = {key: defaults[key] for key in THEME_KEYS}
@@ -333,6 +337,7 @@ class Page_Display_Settings(ConfigJoined):
             page_settings.load()
             main = find_main()
             main.apply_stylesheet()
+            main.apply_margin()
 
     class Page_Display_Fields(ConfigFields):
         def __init__(self, parent):
@@ -343,6 +348,10 @@ class Page_Display_Settings(ConfigJoined):
             self.margin_left = 20
             self.conf_namespace = 'display'
             self.schema = [
+                {
+                    'text': 'Theme',
+                    'type': 'header',
+                },
                 {
                     'text': 'Primary color',
                     'type': 'color_picker',
@@ -392,6 +401,18 @@ class Page_Display_Settings(ConfigJoined):
                     'default': 5,
                 },
                 {
+                    'text': 'Window margin',
+                    'type': int,
+                    'minimum': 0,
+                    'maximum': 69,
+                    'step': 1,
+                    'default': 6,
+                },
+                {
+                    'text': 'Chats',
+                    'type': 'header',
+                },
+                {
                     'text': 'Text font',
                     'type': 'font',
                     'default': 'Default',
@@ -412,6 +433,7 @@ class Page_Display_Settings(ConfigJoined):
                 {
                     'text': 'Collapse ratio',
                     'type': float,
+                    'tooltip': 'Bubbles taller than this fraction of the window height are collapsed, e.g. 0.5 is half the window',
                     'minimum': 0.1,
                     'maximum': 1.5,
                     'step': 0.1,
@@ -440,19 +462,11 @@ class Page_Display_Settings(ConfigJoined):
                     'step': 1,
                     'default': 5,
                 },
-                {
-                    'text': 'Window margin',
-                    'type': int,
-                    'minimum': 0,
-                    'maximum': 69,
-                    'step': 1,
-                    'default': 6,
-                },
-                {
-                    'text': 'Workflow view',
-                    'type': ('Mini', 'Expanded',),
-                    'default': 'Mini',
-                },
+                # {
+                #     'text': 'Workflow view',
+                #     'type': ('Mini', 'Expanded',),
+                #     'default': 'Mini',
+                # },
             ]
 
         def update_config(self):

@@ -1,20 +1,19 @@
 import datetime
 import json
 from decimal import Decimal
-from PySide6.QtGui import QColor, QCursor, QPalette, Qt
-from PySide6.QtWidgets import (QLabel, QMenu, QWidget, QSizePolicy, QSplitter, QHeaderView,
+from PySide6.QtGui import QColor, QPalette, Qt
+from PySide6.QtWidgets import (QWidget, QSizePolicy, QSplitter, QHeaderView,
                                QTableView, QAbstractItemView, QStyledItemDelegate)
 from PySide6.QtCore import QAbstractTableModel, QItemSelectionModel, QModelIndex, QSortFilterProxyModel
 
+from gui.gui_utils.custom_menu import CustomMenu
 from gui.gui_utils.helpers import save_table_config
 from gui.gui_utils.filter_widget import FilterWidget
 from gui.gui_utils.layouts import CVBoxLayout
 from gui.gui_utils.tree_buttons import TreeButtons
-from gui.widgets.config_fields import ConfigFields
 from gui.widgets.config_widget import ConfigWidget
 from core.connectors.sqlite import SqliteConnector
 from utils.helpers import apply_alpha_to_hex, display_message, set_module_type
-from utils import sql
 
 
 class BaseTableModel(QAbstractTableModel):
@@ -140,7 +139,7 @@ class BaseTableWidget(QTableView):
         self.apply_stylesheet()
     
     def apply_stylesheet(self):
-        from gui.style import TEXT_COLOR
+        from gui.gui_utils.style import TEXT_COLOR
         palette = self.palette()
         palette.setColor(QPalette.Highlight, apply_alpha_to_hex(TEXT_COLOR, 0.05))
         palette.setColor(QPalette.HighlightedText, apply_alpha_to_hex(TEXT_COLOR, 0.80))
@@ -234,10 +233,12 @@ class BaseTableWidget(QTableView):
                 ids.append(row_data[0])
         return ids
 
-    def mouseReleaseEvent(self, event):
-        if event.button() == Qt.RightButton and hasattr(self.parent, 'show_context_menu'):
+    def contextMenuEvent(self, event):
+        if hasattr(self.parent, 'show_context_menu'):
             self.parent.show_context_menu()
-        super().mouseReleaseEvent(event)
+            event.accept()
+        else:
+            super().contextMenuEvent(event)
 
     def select_item_by_id(self, item_id):
         """Select an item by its ID"""
@@ -339,6 +340,10 @@ class ConfigTable(ConfigWidget):
             self.layout.addWidget(self.splitter)
         else:
             self.layout.addWidget(self.table_container)
+
+    def build_schema(self):
+        self.table.build_columns_from_schema(self.schema)
+        super().build_schema()
 
     def load(self):
         """Load and display users data from database"""
@@ -453,17 +458,13 @@ class ConfigTable(ConfigWidget):
 
     def show_context_menu(self):
         """Show the right-click context menu."""
-        menu = QMenu(self)
+        CustomMenu().show_popup_menu(parent=self, schema=[
+            {'text': 'Delete', 'target': self.delete_item},
+        ] + self.context_menu_items())
 
-        btn_delete = menu.addAction('Delete')
-        btn_delete.triggered.connect(self.delete_item)
-
-        self.on_context_menu(menu)
-        menu.exec_(QCursor.pos())
-
-    def on_context_menu(self, menu):
-        """Hook for subclasses to add items to the context menu."""
-        pass
+    def context_menu_items(self):
+        """Hook for subclasses to add schema items to the context menu."""
+        return []
 
     def add_folder(self, name=None, parent_folder=None):
         pass

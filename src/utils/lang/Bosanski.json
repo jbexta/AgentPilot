@@ -44,7 +44,7 @@
     "Effort": "Trud",
     "Max budget": "Maks. budžet",
     "Stop the turn once it costs this many USD.": "Zaustavi potez kada košta ovoliko USD.",
-    "Force subscription login": "Prisili prijavu pretplatom",
+    "Use subscription login": "Prisili prijavu pretplatom",
     "Ignore API keys and bill your own Claude subscription login instead.": "Zanemari API ključeve i umjesto toga naplati vlastitu Claude pretplatu.",
     "Verbatim prompts": "Doslovni upiti",
     "Send prompts as written: no @path file expansion or slash commands.": "Šalji upite onako kako su napisani: bez proširenja fajlova @putanja i bez komandi s kosom crtom.",

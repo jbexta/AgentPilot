@@ -1,0 +1,381 @@
+uuid: 6a11a11a-94b5-4305-bcb8-6f7edbdcb1ff
+name: Live (Admin)
+config:
+  _TYPE: workflow
+  name: Live (Admin)
+  avatar_path: ''
+  description: ''
+  members:
+  - id: '2'
+    linked_id: null
+    loc_x: 100
+    loc_y: 80
+    width: 450.0
+    height: 350.0
+    config:
+      live.model:
+        _model_name: gpt-live-1
+        kind: CHAT
+        provider: litellm
+        model_params:
+          voice: quartz
+          delegation: Client
+          backend_model:
+            _model_name: gpt-6-astra
+            kind: CHAT
+            provider: litellm
+            model_params:
+              structure.data: []
+              xml_roles.data: []
+          structure.data: []
+          xml_roles.data: []
+      live.delegate_roles: thinking, block, tool, assistant
+      live.sys_msg: |-
+        The background agent can control the application and can read and edit the source code while it's running for live modification. Delegate to it whenever necessary.
+        When results come back from the background agent, they may be full of technical jargon: file paths, function names, config keys, IDs, code and error messages. Don't read these out word for word. Translate them into plain spoken language, the way a person would say them to a colleague.
+      name: Agent
+      _TYPE: live_agent
+  - id: '3'
+    linked_id: entities.062fbc79-a6f0-410c-9316-6d808a1a15a2
+    loc_x: 324
+    loc_y: 76
+    width: 450.0
+    height: 350.0
+    config:
+      _TYPE: workflow
+      name: Builder 2X
+      avatar_path: ''
+      description: ''
+      members:
+      - id: '3'
+        linked_id: entities.19bcfc53-ca2a-48da-976c-f823cb067cb4
+        loc_x: 173
+        loc_y: 48
+        width: 450.0
+        height: 350.0
+        config:
+          _TYPE: workflow
+          name: Claude Code
+          avatar_path: ''
+          description: ''
+          members:
+          - id: '7'
+            linked_id: null
+            loc_x: 53
+            loc_y: 61
+            width: 450.0
+            height: 350.0
+            config:
+              _TYPE: user
+              name: You
+          - id: '8'
+            linked_id: null
+            loc_x: 143
+            loc_y: 59
+            width: 450.0
+            height: 350.0
+            config:
+              chat.force_subscription: true
+              chat.strict_mcp: false
+              chat.share_session: true
+              chat.claude_model: ''
+              chat.permission_mode: auto
+              chat.effort: medium
+              chat.verbatim_prompts: false
+              chat.sys_msg_mode: APPEND
+              chat.sys_msg: '{{ operating_in_agentpilot }}'
+              builtin_tools.bash: true
+              builtin_tools.read: true
+              builtin_tools.write: true
+              builtin_tools.edit: true
+              builtin_tools.agent: true
+              builtin_tools.glob: true
+              builtin_tools.grep: true
+              builtin_tools.webfetch: true
+              builtin_tools.websearch: true
+              custom_tools.data:
+              - folder:Application
+              hooks.data:
+              - entity: notify_task_caller:blocks:1f33499c-707a-45bd-955a-173b996a8529
+                event: Stop
+                matcher: ''
+              _format_block_keys:
+              - chat.sys_msg
+              _TYPE: claude_code
+              name: Claude_code
+          inputs: []
+          options:
+            autorun: true
+            show_hidden_bubbles: false
+            show_nested_bubbles: false
+            mini_view: true
+          params: []
+      - id: '4'
+        linked_id: null
+        loc_x: 75
+        loc_y: 88
+        width: 450.0
+        height: 350.0
+        config:
+          _TYPE: user
+          name: You
+      - id: '5'
+        linked_id: null
+        loc_x: 465
+        loc_y: 93
+        width: 450.0
+        height: 350.0
+        config:
+          _TYPE: workflow
+          name: Claude Code
+          avatar_path: ''
+          description: ''
+          members:
+          - id: '7'
+            linked_id: null
+            loc_x: 53
+            loc_y: 61
+            width: 450.0
+            height: 350.0
+            config:
+              _TYPE: user
+              name: You
+          - id: '8'
+            linked_id: null
+            loc_x: 143
+            loc_y: 59
+            width: 450.0
+            height: 350.0
+            config:
+              chat.force_subscription: true
+              chat.strict_mcp: false
+              chat.share_session: true
+              chat.claude_model: ''
+              chat.permission_mode: auto
+              chat.effort: medium
+              chat.verbatim_prompts: false
+              chat.sys_msg_mode: APPEND
+              chat.sys_msg: '{{ operating_in_agentpilot }}'
+              builtin_tools.bash: true
+              builtin_tools.read: true
+              builtin_tools.write: true
+              builtin_tools.edit: true
+              builtin_tools.agent: true
+              builtin_tools.glob: true
+              builtin_tools.grep: true
+              builtin_tools.webfetch: true
+              builtin_tools.websearch: true
+              custom_tools.data:
+              - folder:Application
+              hooks.data:
+              - entity: notify_task_caller:blocks:1f33499c-707a-45bd-955a-173b996a8529
+                event: Stop
+                matcher: ''
+              - entity: apply_code_changes:blocks:01989eea-203f-424d-a8fc-456e1535378f
+                event: Stop
+                matcher: ''
+              _format_block_keys:
+              - chat.sys_msg
+              _TYPE: claude_code
+              name: Claude_code
+          inputs: []
+          options:
+            autorun: true
+            show_hidden_bubbles: false
+            show_nested_bubbles: false
+            mini_view: true
+          params: []
+          linked_id: entities.19bcfc53-ca2a-48da-976c-f823cb067cb4
+      - id: '7'
+        linked_id: null
+        loc_x: 170
+        loc_y: 131
+        width: 450.0
+        height: 350.0
+        config:
+          checkpoint_name: '{{ project_name }}_builder_turn'
+          avatar_path: :/resources/icon-blocks.png
+          name: Git Checkpoint
+          _TYPE: git_checkpoint
+          group.output_role: block
+          group.output_placeholder: ''
+          group.hide_bubbles: true
+      - id: '8'
+        linked_id: null
+        loc_x: 271
+        loc_y: 91
+        width: 450.0
+        height: 350.0
+        config:
+          from: '{{ project_name }}_builder_turn'
+          avatar_path: :/resources/icon-blocks.png
+          name: Git Diff
+          _TYPE: git_diff
+          group.output_role: block
+          group.output_placeholder: git_diff
+          group.hide_bubbles: true
+      - id: '9'
+        linked_id: null
+        loc_x: 368
+        loc_y: 137
+        width: 450.0
+        height: 350.0
+        config:
+          data: |-
+            Look at those changes.
+            Are there any issues?
+            Can it be simplified?
+            Can you considerably reduce the LOC?
+          _format_block_keys:
+          - data
+          avatar_path: :/resources/icon-blocks.png
+          name: You
+          _TYPE: text
+          group.output_role: user
+          group.output_placeholder: ''
+          group.hide_bubbles: false
+      - id: '11'
+        linked_id: blocks.01989eea-203f-424d-a8fc-456e1535378f
+        loc_x: 368
+        loc_y: 44
+        width: 450.0
+        height: 350.0
+        config:
+          _TYPE: workflow
+          name: apply_code_changes
+          avatar_path: ''
+          description: Reload changed modules, or offer a restart if other source files changed since the app loaded them.
+          members:
+          - id: '1'
+            linked_id: null
+            loc_x: 100
+            loc_y: 80
+            width: 450.0
+            height: 350.0
+            config:
+              language: Python
+              environment: 42
+              data: |
+                import asyncio
+                import os
+                from PySide6.QtWidgets import QMessageBox
+                from plugins.projects.utils.sync import (
+                    changed_files, is_project_module, resolve_module_type_name, snapshot_mtimes,
+                )
+                from utils.filesystem import get_application_path
+                from utils.helpers import display_message_box
+
+                main = system.manager._main_gui
+                main_pages = main.main_pages
+                loaded = main_pages.loaded_mtimes
+                mtimes = snapshot_mtimes()
+                modified = changed_files(loaded, mtimes)
+                if not modified and mtimes.keys() >= loaded.keys():
+                    return 'No changes'
+                registered_files = {
+                    os.path.abspath(module.__file__)
+                    for module in main_pages.get_registered_modules()
+                    if is_project_module(module)
+                }
+                src_dir = os.path.join(get_application_path(), 'src')
+                new_modules = {
+                    fp for fp in modified - loaded.keys()
+                    if resolve_module_type_name(os.path.relpath(fp, src_dir))
+                }
+                if modified - registered_files - new_modules:
+                    def offer_restart():
+                        retval = display_message_box(
+                            icon=QMessageBox.Question,
+                            title='Restart required',
+                            text='Files that are not modules were modified. '
+                                 'Restart the application to apply them?',
+                            buttons=QMessageBox.Yes | QMessageBox.No,
+                        )
+                        if retval == QMessageBox.Yes:
+                            asyncio.ensure_future(main.restart_when_idle(int(context_id)))
+
+                    # Not from inside this task: a nested event loop here stalls the others
+                    asyncio.get_running_loop().call_soon(offer_restart)
+                    return 'Restart offered'
+                main_pages.reload_modules()
+                return 'Reloaded modules'
+              _TYPE: code
+              name: Code block
+              group.output_role: block
+              group.output_placeholder: ''
+              group.hide_bubbles: true
+          inputs: []
+          options:
+            autorun: true
+            show_hidden_bubbles: false
+            show_nested_bubbles: false
+            mini_view: false
+          params: []
+          group.output_role: block
+          group.output_placeholder: ''
+          group.hide_bubbles: true
+      inputs:
+      - source_member_id: '4'
+        target_member_id: '7'
+        config:
+          looper: false
+      - source_member_id: '3'
+        target_member_id: '8'
+        config:
+          looper: false
+      - source_member_id: '7'
+        target_member_id: '8'
+        config:
+          looper: false
+      - source_member_id: '8'
+        target_member_id: '9'
+        config:
+          looper: false
+          mappings.data: []
+          branch: 'True'
+          conditional: true
+          condition: |
+            count(git_diff, '(?m)^\\+(?!\\+\\+ )') > 2
+      - source_member_id: '9'
+        target_member_id: '5'
+        config:
+          looper: false
+      - source_member_id: '8'
+        target_member_id: '11'
+        config:
+          looper: false
+          mappings.data: []
+          branch: 'True'
+          conditional: true
+          condition: |
+            count(git_diff, '(?m)^\\+(?!\\+\\+ )') <= 2
+          name: Agent
+      - source_member_id: '4'
+        target_member_id: '3'
+        config:
+          looper: false
+          mappings.data:
+          - source: Output
+            target: Message
+      options:
+        autorun: true
+        show_hidden_bubbles: false
+        show_nested_bubbles: true
+        mini_view: false
+      params: []
+  inputs:
+  - source_member_id: '2'
+    target_member_id: '3'
+    config:
+      looper: false
+      mappings.data:
+      - source: DELEGATE OUT
+        target: DELEGATE IN
+      name: Agent
+  options:
+    autorun: true
+    show_hidden_bubbles: false
+    show_nested_bubbles: true
+    mini_view: false
+  params: []
+kind: AGENT

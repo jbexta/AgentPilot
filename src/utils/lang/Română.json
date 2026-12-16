@@ -44,7 +44,7 @@
     "Effort": "Efort",
     "Max budget": "Buget maxim",
     "Stop the turn once it costs this many USD.": "Oprește tura când costă atâția USD.",
-    "Force subscription login": "Forțează autentificarea prin abonament",
+    "Use subscription login": "Forțează autentificarea prin abonament",
     "Ignore API keys and bill your own Claude subscription login instead.": "Ignoră cheile API și facturează în schimb propriul abonament Claude.",
     "Verbatim prompts": "Prompturi literale",
     "Send prompts as written: no @path file expansion or slash commands.": "Trimite prompturile așa cum sunt scrise: fără expandarea fișierelor @cale și fără comenzi slash.",

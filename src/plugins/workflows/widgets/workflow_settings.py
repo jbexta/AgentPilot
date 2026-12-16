@@ -14,7 +14,7 @@ from utils import sql
 
 from PySide6.QtCore import QPointF, QRectF, QPoint, Signal, QSize
 from PySide6.QtGui import QIcon, QPixmap, Qt, QPen, QColor, QBrush, QPainter, QPainterPath, QCursor, QRadialGradient, \
-    QPainterPathStroker, QLinearGradient, QAction, QFont, QWheelEvent, QTransform
+    QPainterPathStroker, QLinearGradient, QWheelEvent, QTransform
 from PySide6.QtWidgets import *
 
 from gui import system
@@ -23,7 +23,7 @@ from gui.widgets.config_fields import ConfigFields
 from gui.widgets.config_json_tree import ConfigJsonTree
 from gui.widgets.config_joined import ConfigJoined
 
-from gui.gui_utils.helpers import colorize_pixmap, find_main, clear_layout, safe_single_shot, get_selected_pages, \
+from gui.gui_utils.helpers import colorize_pixmap, clear_layout, safe_single_shot, get_selected_pages, \
     set_selected_pages, find_attribute, get_member_settings_class
 from gui.gui_utils.custom_menu import CustomMenu
 from gui.gui_utils.icon_button import IconButton
@@ -32,11 +32,11 @@ from gui.gui_utils.layouts import CVBoxLayout, CHBoxLayout
 from gui.gui_utils.base_tree_widget import BaseTreeWidget
 from utils.helpers import path_to_pixmap, display_message_box, block_signals, display_message, \
     apply_alpha_to_hex, set_module_type, get_text
-from plugins.workflows.utils.acp import is_acp_agent
+from plugins.workflows.members.base import is_acp_agent
 from plugins.workflows.utils.workflows import get_avatar_paths_from_config, \
-    get_member_name_from_config, merge_config_into_workflow_config, merge_multiple_into_workflow_config, \
-    resolve_linked_config, save_linked_config, has_circular_link, \
-    clear_context_messages
+    get_member_name_from_config, has_live_agent, merge_config_into_workflow_config, \
+    merge_multiple_into_workflow_config, resolve_linked_config, resolve_members, save_linked_config, \
+    stub_linked_members
 
 
 @set_module_type('Widgets')
@@ -156,6 +156,9 @@ class WorkflowSettings(ConfigWidget):
         self.workflow_buttons.mini_view = json_wf_options.get('mini_view', False)
 
         self.workflow_options.load_config(json_wf_options)
+        btn_params = self.workflow_buttons.inner_widget.btn_workflow_params
+        if json_wf_params != self.workflow_params.config.get('data', []) and bool(json_wf_params) != btn_params.isChecked():
+            btn_params.trigger()
         self.workflow_params.load_config({'data': json_wf_params})  # !55! #
         self.workflow_description.load_config({'description': wf_desc})
         super().load_config(json_config)
@@ -189,6 +192,10 @@ class WorkflowSettings(ConfigWidget):
         if self.linked_id:
             config['linked_id'] = self.linked_id
 
+        if self.can_simplify_view():
+            next(m for m in self.members_in_view.values() if m.member_type != 'user').member_config.update(
+                {k: v for k, v in workflow_header.items() if k.startswith('group.')})
+
         for member_id, member in self.members_in_view.items():
             # # add _TYPE to member_config
             if '_TYPE' not in member.member_config:
@@ -204,6 +211,7 @@ class WorkflowSettings(ConfigWidget):
                 'height': max(proxy_size.height(), 350),
                 'config': member.member_config,
             })
+        config['members'] = stub_linked_members(config['members'])
 
         for line_key, line in self.inputs_in_view.items():
             source_member_id, target_member_id = line_key
@@ -240,6 +248,10 @@ class WorkflowSettings(ConfigWidget):
                 lines.append(f'        - {source_id} -> {target_id}{looper}')
         return '\n'.join(lines)
 
+    def apply_stylesheet(self):
+        for m in self.members_in_view.values():
+            m.refresh_avatar()
+
     @override
     def update_config(self):
         # iterate members and ensure all loc_x and loc_y are > 0
@@ -248,6 +260,9 @@ class WorkflowSettings(ConfigWidget):
                 member.setPos(max(member.x(), 0), max(member.y(), 0))
 
         super().update_config()
+
+        if self.root_workflow_settings() is self and (source_id := self.source_id()):
+            self.sync_linked(source_id, skip=self)
 
         for m in self.members_in_view.values():
             m.update_visuals()  # refresh_avatar()
@@ -321,21 +336,14 @@ class WorkflowSettings(ConfigWidget):
 
             for m_id, member in self.members_in_view.items():
                 self.scene.removeItem(member)
+                member.deleteLater()
             self.members_in_view = {}
 
-        members_data = self.config.get('members', [])
-        for member_info in members_data:
+        self.config['members'] = resolve_members(self.config).get('members', [])
+        for member_info in self.config['members']:
             _id = member_info['id']
             linked_id = member_info.get('linked_id', None)
             member_config = member_info.get('config')
-
-            # Resolve linked config from source entity
-            if linked_id:
-                resolved = resolve_linked_config(linked_id)
-                if resolved is not None:
-                    member_config = resolved
-                    member_info['config'] = resolved
-
             loc_x = member_info.get('loc_x')
             loc_y = member_info.get('loc_y')
             width = member_info.get('width', None)
@@ -346,6 +354,62 @@ class WorkflowSettings(ConfigWidget):
             self.members_in_view[_id] = member
 
         self.view.fit_to_all()
+
+    def root_workflow_settings(self):
+        """The outermost editor this one is nested in, or itself."""
+        if isinstance(self.parent, MemberConfigWidget) and isinstance(self.parent.parent, WorkflowSettings):
+            return self.parent.parent.root_workflow_settings()
+        return self
+
+    def source_id(self):
+        """The linked_id of the item this editor edits, if any."""
+        if self.linked_id:
+            return self.linked_id
+        from gui.widgets.config_db_tree import ConfigDBTree
+        if isinstance(self.parent, ConfigDBTree):
+            table_name = self.parent.table_name
+            item_uuid = sql.get_scalar(f"SELECT uuid FROM `{table_name}` WHERE id = ?",
+                                       (self.parent.get_selected_item_id(),))
+            return f'{table_name}.{item_uuid}'
+        return None
+
+    def sync_linked(self, linked_id, skip):
+        """Refresh what shows `linked_id` in this editor and the editors
+        nested in it, except `skip`, a member or editor that's already up to
+        date, and any field being typed in."""
+        focus = QApplication.focusWidget()
+        configs = {}
+        if self is not skip and self.source_id() == linked_id and (config := resolve_linked_config(linked_id)):
+            self.load_config(config | ({'linked_id': self.linked_id} if self.linked_id else {}))
+            configs = {m['id']: m['config'] for m in self.config['members']}
+            input_keys = {(i['source_member_id'], i['target_member_id']) for i in self.config.get('inputs', [])}
+            if configs.keys() != self.members_in_view.keys() or input_keys != self.inputs_in_view.keys():
+                self.load()
+                return
+            for m in self.config['members']:
+                self.members_in_view[m['id']].setPos(m['loc_x'], m['loc_y'])
+            for line in self.inputs_in_view.values():
+                line.updatePosition()
+            for widget in (self.header_widget, self.workflow_params, self.workflow_options):
+                if not widget.isAncestorOf(focus):
+                    widget.load()
+
+        for member in self.members_in_view.values():
+            if member.linked_id == linked_id:
+                configs[member.id] = resolve_linked_config(linked_id, member_config=member.member_config)
+            if member is not skip and configs.get(member.id):
+                member.member_config.clear()
+                member.member_config.update(configs[member.id])
+                member.refresh_avatar()
+
+        mcw = self.member_config_widget
+        shown = self.members_in_view.get(getattr(mcw.config_widget, 'member_id', None))
+        if shown is skip:
+            return
+        if shown is not None and shown.id in configs and not mcw.isAncestorOf(focus):
+            mcw.display_member(member=shown)
+        elif isinstance(mcw.config_widget, WorkflowSettings):
+            mcw.config_widget.sync_linked(linked_id, skip)
 
     def load_inputs(self):
         with block_signals(self.scene):
@@ -362,7 +426,7 @@ class WorkflowSettings(ConfigWidget):
             source_member = self.members_in_view.get(source_member_id)
             target_member = self.members_in_view.get(target_member_id)
             if source_member is None or target_member is None:
-                return
+                continue
 
             line = ConnectionLine(self, source_member, target_member, input_config)
             self.scene.addItem(line)
@@ -376,16 +440,6 @@ class WorkflowSettings(ConfigWidget):
                 return True
             found = found or self.walk_inputs_recursive(inp, search_list)
         return found
-
-    def update_member(self, update_list, save=False):
-        for member_id, attribute, value in update_list:
-            member = self.members_in_view.get(member_id)
-            if not member:
-                return
-            setattr(member, attribute, value)
-
-        if save:
-            self.update_config()
 
     def linked_workflow(self):
         return getattr(self.parent, 'workflow', None)
@@ -430,6 +484,10 @@ class WorkflowSettings(ConfigWidget):
             safe_single_shot(10, lambda: self.splitter.setSizes([0, 0, 0, 1000, 0]))
         else:
             safe_single_shot(10, lambda: self.splitter.setSizes([0, 0, 0, 0, 1000]))
+
+    def split_member_config(self):
+        sizes = self.splitter.sizes()
+        self.splitter.setSizes(sizes[:3] + [sum(sizes[3:]) // 2] * 2)
 
     def reposition_view(self):
         # return
@@ -526,6 +584,7 @@ class WorkflowSettings(ConfigWidget):
         if not can_simplify and len(selected_objects) > 0 and not self.compact_mode_editing:
             self.set_edit_mode(True)
 
+        was_visible = self.member_config_widget.isVisible()
         if len(selected_objects) == 1 and (self.view.mini_view or not self.view.isVisible()):
             if len(selected_agents) == 1:
                 member = selected_agents[0]
@@ -540,6 +599,9 @@ class WorkflowSettings(ConfigWidget):
         else:
             # is_vis = self.member_config_widget.isVisible()
             self.member_config_widget.hide()  # 32
+
+        if not was_visible and self.member_config_widget.isVisible() and self.view.isVisible():
+            safe_single_shot(10, self.split_member_config)
 
         # self.workflow_buttons.load()  # !404!
         self.workflow_buttons.reload_predicates()
@@ -618,7 +680,7 @@ class WorkflowSettings(ConfigWidget):
                 )
             )
 
-        for line in self.new_lines:
+        for line in self.new_lines or []:
             self.scene.addItem(line)
 
         self.view.setFocus()
@@ -661,6 +723,9 @@ class WorkflowSettings(ConfigWidget):
             if isinstance(item, DraggableMember):
                 member_id = item.id
                 self.members_in_view.pop(member_id, None)
+                for line_key in [k for k in self.inputs_in_view if member_id in k]:
+                    self.scene.removeItem(self.inputs_in_view.pop(line_key))
+                item.deleteLater()
             elif isinstance(item, ConnectionLine):
                 line_key = (item.source_member_id, item.target_member_id)
                 self.inputs_in_view.pop(line_key, None)
@@ -707,7 +772,8 @@ class WorkflowSettings(ConfigWidget):
         config = {'looper': is_looper}
         allows_messages = [  # todo
             'user',
-            'agent'
+            'agent',
+            'node',
         ]
 
         if target_member.member_config.get('_TYPE', 'agent') == 'workflow':
@@ -719,6 +785,11 @@ class WorkflowSettings(ConfigWidget):
 
         if target_member.member_config.get('_TYPE', 'agent') in allows_messages:
             config['mappings.data'] = [{'source': 'Output', 'target': 'Message'}]
+        target_class = system.manager.modules.get_module_class(
+            'Members', module_name=target_member.member_config.get('_TYPE', 'agent'))
+        if (has_live_agent(source_member.member_config)
+                and target_class and 'DELEGATE IN' in getattr(target_class(), 'INPUTS', {})):
+            config['mappings.data'] = [{'source': 'DELEGATE OUT', 'target': 'DELEGATE IN'}]
         line = ConnectionLine(self, source_member, target_member, config)
         self.scene.addItem(line)
         self.inputs_in_view[(source_member_id, target_member_id)] = line
@@ -745,6 +816,7 @@ class WorkflowSettings(ConfigWidget):
         if self.new_members:
             for pos, entity in self.new_members:
                 self.view.scene().removeItem(entity)
+                entity.deleteLater()
         if self.del_pairs:
             for item in self.del_pairs:
                 if isinstance(item, QGraphicsItem):
@@ -829,15 +901,10 @@ class WorkflowSettings(ConfigWidget):
             self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
             self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
 
-            from gui.style import TEXT_COLOR
+            from gui.gui_utils.style import TEXT_COLOR
             from utils.helpers import apply_alpha_to_hex
             self.setBackgroundBrush(QBrush(QColor(apply_alpha_to_hex(TEXT_COLOR, 0.05))))
             self.setFrameShape(QFrame.Shape.NoFrame)
-
-        def toggle_mini_view(self):
-            self.mini_view = not self.mini_view
-            self.refresh_mini_view()
-            self.parent.update_config()
 
         def fit_to_all(self):
             if not self.parent.members_in_view:
@@ -919,7 +986,7 @@ class WorkflowSettings(ConfigWidget):
             workflow_menu = self.parent.workflow_buttons
             schema = [item.copy() for item in workflow_menu.schema]
             schema[0].pop('target')
-            schema[0]['submenu'] = workflow_menu.create_new_member_menu()
+            schema[0]['submenu'] = workflow_menu.new_member_schema()
             menu = CustomMenu(parent=self, schema=schema)
             menu.show_popup_menu()
 
@@ -1164,7 +1231,6 @@ class WorkflowSettings(ConfigWidget):
                     'text': 'Paste',
                     'icon_path': ':/resources/icon-paste.png',
                     'target': self.paste_items,
-                    'enabled': lambda: self.has_copied_items(),
                     'visibility_predicate': lambda: parent.count_other_members() > 1,
                 },
                 {
@@ -1199,23 +1265,26 @@ class WorkflowSettings(ConfigWidget):
                     'icon_path': ':/resources/icon-eye.png',
                     'submenu': [
                         {
+                            'text': 'Autorun',
+                            'target': lambda: self.toggle_attribute('autorun'),
+                            'checkable': True,
+                            'checked_state': lambda: self.autorun,
+                        },
+                        {
                             'text': 'Show hidden bubbles',
                             'target': lambda: self.toggle_attribute('show_hidden_bubbles'),
-                            'visibility_predicate': lambda: self.parent.linked_workflow() is not None,
                             'checkable': True,
                             'checked_state': lambda: self.show_hidden_bubbles,
                         },
                         {
                             'text': 'Show nested bubbles',
                             'target': lambda: self.toggle_attribute('show_nested_bubbles'),
-                            'visibility_predicate': lambda: self.parent.linked_workflow() is not None,
                             'checkable': True,
                             'checked_state': lambda: self.show_nested_bubbles,
                         },
                         {
                             'text': 'Mini view',
                             'target': lambda: self.toggle_attribute('mini_view'),
-                            'visibility_predicate': lambda: self.parent.linked_workflow() is not None,
                             'checkable': True,
                             'checked_state': lambda: self.mini_view,
                         },
@@ -1260,16 +1329,8 @@ class WorkflowSettings(ConfigWidget):
             setattr(self, attr, new_state)
             self.parent.update_config()
 
-        def create_new_member_menu(self, parent=None):
-            def add_contxt_menu_header(menu, title):  # todo dedupe
-                section = QAction(title, menu)
-                section.setEnabled(False)
-                font = QFont()
-                font.setPointSize(8)
-                section.setFont(font)
-                menu.addAction(section)
-            
-            menu = QMenu('Add', parent)
+        def new_member_schema(self):
+            schema = []
 
             member_modules = system.manager.modules.get_modules_in_folder(
                 module_type='Members',
@@ -1286,31 +1347,28 @@ class WorkflowSettings(ConfigWidget):
             for module_kind, kind_modules in type_dict.items():
                 if not module_kind:
                     continue
-                add_contxt_menu_header(menu, module_kind.capitalize())
+                schema.append({'type': 'header', 'text': module_kind.capitalize()})
                 for module_name, module_class in kind_modules:
                     default_name = getattr(module_class, 'default_name', module_name.capitalize())
                     workflow_insert_mode = getattr(module_class, 'workflow_insert_mode', None)
-                    icon_path = getattr(module_class, 'default_avatar', None)
-                    if icon_path:
-                        icon = QIcon(colorize_pixmap(QPixmap(icon_path)))
                     if workflow_insert_mode == 'single':
-                        menu.addAction(
-                            icon,
-                            module_name.replace('_', ' ').title(), 
-                            partial(
-                                self.parent.add_insertable_entity,
-                                {"_TYPE": module_name, "name": default_name}
-                            )
+                        target = partial(
+                            self.parent.add_insertable_entity,
+                            {"_TYPE": module_name, "name": default_name}
                         )
                     elif workflow_insert_mode == 'list':
-                        menu.addAction(icon, module_name.replace('_', ' ').title(), partial(self.choose_member, module_name))
+                        target = partial(self.choose_member, module_name)
                     else:
                         continue
-            return menu
+                    schema.append({
+                        'text': module_name.replace('_', ' ').title(),
+                        'icon_path': getattr(module_class, 'default_avatar', None),
+                        'target': target,
+                    })
+            return schema
 
         def show_add_context_menu(self):
-            menu = self.create_new_member_menu()
-            menu.exec_(QCursor.pos())
+            self.show_popup_menu(schema=self.new_member_schema())
 
         def choose_member(self, list_type):
             self.parent.set_edit_mode(True)
@@ -1324,16 +1382,12 @@ class WorkflowSettings(ConfigWidget):
             list_dialog.open()
 
         def show_save_context_menu(self):
-            menu = QMenu(self)  # todo dynamically populate
-            save_agent = menu.addAction('Save as Agent')  # !wfmemberdiff! #
-            save_agent.triggered.connect(partial(self.save_as, 'AGENT'))
-            save_block = menu.addAction('Save as Block')
-            save_block.triggered.connect(partial(self.save_as, 'BLOCK'))
-            save_tool = menu.addAction('Save as Tool')
-            save_tool.triggered.connect(partial(self.save_as, 'TOOL'))
-            save_task = menu.addAction('Save as Task')
-            save_task.triggered.connect(partial(self.save_as, 'TASK'))
-            menu.exec_(QCursor.pos())
+            self.show_popup_menu(schema=[  # todo dynamically populate
+                {'text': 'Save as Agent', 'target': partial(self.save_as, 'AGENT')},  # !wfmemberdiff! #
+                {'text': 'Save as Block', 'target': partial(self.save_as, 'BLOCK')},
+                {'text': 'Save as Tool', 'target': partial(self.save_as, 'TOOL')},
+                {'text': 'Save as Task', 'target': partial(self.save_as, 'TASK')},
+            ])
 
         def save_as(self, save_type):
             new_name, ok = get_text(self, f"New {save_type.capitalize()}", f"Enter the name for the new {save_type.lower()}:")
@@ -1362,8 +1416,8 @@ class WorkflowSettings(ConfigWidget):
 
                 elif save_type == 'TASK':
                     sql.execute("""
-                        INSERT INTO tasks (uuid, name, kind, config)
-                        VALUES (?, ?, ?, ?)
+                        INSERT INTO tasks (uuid, name, kind, config, status)
+                        VALUES (?, ?, ?, ?, 'IDLE')
                     """, (str(uuid.uuid4()), new_name, 'SCHEDULED', workflow_config,))
 
                 display_message(
@@ -1375,25 +1429,6 @@ class WorkflowSettings(ConfigWidget):
                     message='Name already exists',
                     icon=QMessageBox.Warning,
                 )
-
-        def clear_chat(self):
-            retval = display_message_box(
-                icon=QMessageBox.Warning,
-                text="Are you sure you want to permanently clear the chat messages?\nThis should only be used when testing a workflow.\nTo keep your data start a new chat.",
-                title="Clear Chat",
-                buttons=QMessageBox.Ok | QMessageBox.Cancel,
-            )
-            if retval != QMessageBox.Ok:
-                return
-
-            workflow = self.parent.linked_workflow()
-            if not workflow:
-                return
-
-            clear_context_messages(workflow.context_id)
-
-            if hasattr(self.parent.parent, 'main'):
-                self.parent.parent.main.page_chat.load()
 
         def get_member_configs(self):
             scene = self.parent.view.scene()
@@ -1499,7 +1534,10 @@ class WorkflowSettings(ConfigWidget):
         #     self.parent.load()
 
         def copy_selected_items(self):
-            member_configs, member_inputs = self.get_member_configs()
+            bundle = self.get_member_configs()
+            if not bundle:
+                return
+            member_configs, member_inputs = bundle
 
             relative_members = [(pos.x(), pos.y(), config) for pos, config in member_configs]
             member_bundle = (relative_members, member_inputs)
@@ -1510,39 +1548,23 @@ class WorkflowSettings(ConfigWidget):
             # self.load()
 
         def paste_items(self):
-            try:
-                clipboard = QApplication.clipboard()
-                copied_data = clipboard.text()
-                start_text = 'WORKFLOW_MEMBERS:'
-                if copied_data.startswith(start_text):
-                    copied_data = copied_data[len(start_text):]
+            clipboard = QApplication.clipboard()
+            copied_data = clipboard.text()
+            start_text = 'WORKFLOW_MEMBERS:'
+            if not copied_data.startswith(start_text):
+                return
+            copied_data = copied_data[len(start_text):]
 
-                member_bundle = json.loads(copied_data)
-                member_configs = member_bundle[0]
-                member_inputs = member_bundle[1]
-                if not isinstance(member_configs, list) or not isinstance(member_inputs, list):
-                    return
+            member_bundle = json.loads(copied_data)
+            member_configs = member_bundle[0]
+            member_inputs = member_bundle[1]
+            if not isinstance(member_configs, list) or not isinstance(member_inputs, list):
+                return
 
-                member_configs = [(QPointF(pos_x, pos_y), config) for pos_x, pos_y, config in member_configs]
+            member_configs = [(QPointF(pos_x, pos_y), config) for pos_x, pos_y, config in member_configs]
 
-                self.parent.add_insertable_entity(member_configs)
-                self.parent.add_insertable_input(member_inputs, member_bundle=member_bundle)
-
-            except Exception as e:
-                display_message(
-                    message=f"Error pasting items: {str(e)}",
-                    icon=QMessageBox.Warning,
-                )
-
-        def has_copied_items(self):
-            try:
-                clipboard = QApplication.clipboard()
-                copied_data = clipboard.text()
-                start_text = 'WORKFLOW_MEMBERS:'
-                return copied_data.startswith(start_text)
-
-            except Exception as e:
-                return False
+            self.parent.add_insertable_entity(member_configs)
+            self.parent.add_insertable_input(member_inputs, member_bundle=member_bundle)
 
         def explode_selected_item(self):
             scene = self.parent.view.scene()
@@ -1594,7 +1616,10 @@ class WorkflowSettings(ConfigWidget):
             self.parent.add_insertable_input(member_inputs, member_bundle=member_bundle)
 
         def group_selected_items(self):
-            member_configs, member_inputs = self.get_member_configs()
+            bundle = self.get_member_configs()
+            if not bundle:
+                return
+            member_configs, member_inputs = bundle
             group_member_config = merge_multiple_into_workflow_config(member_configs, member_inputs)
             scene = self.parent.view.scene()
             del_pairs = scene.selectedItems()
@@ -1679,6 +1704,8 @@ class WorkflowSettings(ConfigWidget):
             # Proceed with deletion
             for obj in all_del_objects:
                 scene.removeItem(obj)
+                if isinstance(obj, DraggableMember):
+                    obj.deleteLater()
 
             for member_id in del_member_ids:
                 workflow_settings.members_in_view.pop(member_id, None)
@@ -1838,7 +1865,7 @@ class WorkflowSettings(ConfigWidget):
                         'stretch_x': True,
                         'stretch_y': True,
                         'transparent': True,
-                        'placeholder_text': 'Description',
+                        'placeholder': 'Description',
                         'gen_block_folder_name': 'todo',
                         'label_position': None,
                     },
@@ -1875,55 +1902,86 @@ class WorkflowSettings(ConfigWidget):
                         'type': bool,
                         'default': True,
                     },
+                    {
+                        'text': 'Default',
+                        'type': str,
+                        'width': 120,
+                        'default': '',
+                    },
                 ],
                 add_item_options={'title': 'NA', 'prompt': 'NA'},
                 del_item_options={'title': 'NA', 'prompt': 'NA'}
             )
             self.hide()
 
-    class WorkflowOptions(ConfigJoined):
+    class WorkflowOptions(ConfigFields):
         def __init__(self, parent):
             super().__init__(
                 parent=parent,
-                layout_type='vertical',
-                widgets=[
-                    self.WorkflowFields(self),
-                ],
+                schema = [
+                    {
+                        'text': 'Filter role',
+                        'type': 'combo',
+                        'table_name': 'roles',
+                        'allow_new': True,
+                        'width': 90,
+                        'tooltip': 'Filter the output to a specific role. This is only used for the final member.',
+                        'default': 'All',
+                        'row_key': 0,
+                    },
+                    {
+                        'text': 'Member options',
+                        'type': 'popup_button',
+                        'use_namespace': 'group',
+                        'member_type': 'agent',
+                        'label_position': None,
+                        'default': '',
+                        'row_key': 0,
+                    },
+                    {
+                        'text': 'Confirm',
+                        'type': bool,
+                        'tooltip': 'When used as a tool, ask the user to approve each call before it runs.',
+                        'default': False,
+                        'row_key': 0,
+                    },
+                    {
+                        'text': 'Stop ends turn',
+                        'type': bool,
+                        'tooltip': 'Stopping a run skips the members yet to run, so the next message starts a new turn.',
+                        'default': False,
+                        'row_key': 0,
+                    },
+                    {
+                        'text': 'Speed',
+                        'key': 'speed_override',
+                        'type': float,
+                        'style': 'slider',
+                        'minimum': 0.0,
+                        'floor': 0.01,
+                        'maximum': 1.0,
+                        'step': 0.01,
+                        'default': 1.0,
+                        'show_value': True,
+                        'has_toggle': True,
+                        'tooltip': 'Below 1.0, pauses after each step, e.g. 0.5 doubles the run time. When on, it replaces Auto speed.',
+                        'row_key': 0,
+                    },
+                ]
             )
             self.hide()
 
-        class WorkflowFields(ConfigFields):
-            def __init__(self, parent):
-                super().__init__(
-                    parent=parent,
-                    schema = [
-                        {
-                            'text': 'Filter role',
-                            'type': 'combo',
-                            'table_name': 'roles',
-                            'width': 90,
-                            'tooltip': 'Filter the output to a specific role. This is only used for the final member.',
-                            'default': 'All',
-                            'row_key': 0,
-                        },
-                        {
-                            'text': 'Member options',
-                            'type': 'popup_button',
-                            'use_namespace': 'group',
-                            'member_type': 'agent',
-                            'label_position': None,
-                            'default': '',
-                            'row_key': 0,
-                        },
-                        {
-                            'text': 'Confirm',
-                            'type': bool,
-                            'tooltip': 'When used as a tool, ask the user to approve each call before it runs.',
-                            'default': False,
-                            'row_key': 0,
-                        },
-                    ]
-                )
+        def after_init(self):
+            add_live_speed_label(self)
+
+
+def add_live_speed_label(fields):
+    """Add a label after the `Speed` field, for the chat's live speed."""
+    fields.live_speed_lbl = QLabel()
+    fields.live_speed_lbl.setProperty('class', 'slider-value')
+    fields.live_speed_lbl.setToolTip('The speed the running chat is paced at')
+    layout = fields.speed_override_lyt
+    layout.insertWidget(layout.indexOf(fields.speed_override_wgt) + 1, fields.live_speed_lbl)
 
 
 class DraggableMember(QGraphicsObject):
@@ -1987,7 +2045,7 @@ class DraggableMember(QGraphicsObject):
     class MemberEllipse(QGraphicsEllipseItem):
         def __init__(self, parent, diameter):
             super().__init__(0, 0, diameter, diameter, parent=parent)
-            from gui.style import TEXT_COLOR
+            from gui.gui_utils.style import TEXT_COLOR
             outlined = parent.member_type in ['user', 'agent'] or is_acp_agent(parent.member_type)
             self.setPen(QPen(QColor(TEXT_COLOR), 0) if outlined else Qt.NoPen)
             self.setAcceptHoverEvents(True)
@@ -2039,7 +2097,7 @@ class DraggableMember(QGraphicsObject):
         return content_rect.adjusted(-padding, -top_padding, padding, padding)
 
     def paint(self, painter, option, widget=None):
-        from gui.style import TEXT_COLOR
+        from gui.gui_utils.style import TEXT_COLOR
         if option.state & QStyle.State_Selected:
             painter.setPen(QPen(QColor(TEXT_COLOR), 0, Qt.DashLine))
             painter.setBrush(Qt.NoBrush)
@@ -2048,7 +2106,7 @@ class DraggableMember(QGraphicsObject):
 
         # Visual indicator for linked members
         if self.linked_id is not None:
-            from gui.style import TEXT_COLOR as _text_color
+            from gui.gui_utils.style import TEXT_COLOR as _text_color
             content_rect = self._content_rect()
             icon_path = ':/resources/icon-link.png'
             pixmap = colorize_pixmap(QPixmap(icon_path), color=_text_color)
@@ -2098,7 +2156,7 @@ class DraggableMember(QGraphicsObject):
         self.highlight_background.updatePosition()
 
     def refresh_avatar(self):
-        from gui.style import TEXT_COLOR
+        from gui.gui_utils.style import TEXT_COLOR
         if self.member_type == 'node':
             self.member_ellipse.setBrush(QBrush(QColor(TEXT_COLOR)))
             return
@@ -2239,8 +2297,8 @@ class DraggableMember(QGraphicsObject):
 
         if member:
             pos_changed = new_loc_x != member.get('loc_x') or new_loc_y != member.get('loc_y')
-            size_changed = not math.isclose(current_size.width(), member.get('width', 0)) or \
-                           not math.isclose(current_size.height(), member.get('height', 0))
+            size_changed = not math.isclose(max(current_size.width(), 450), member.get('width', 0)) or \
+                           not math.isclose(max(current_size.height(), 350), member.get('height', 0))
             if not pos_changed and not size_changed:
                 return
 
@@ -2282,7 +2340,7 @@ class DraggableMember(QGraphicsObject):
                 return QRectF(-outer_width / 2, -outer_height / 2, outer_width, outer_height)
 
         def paint(self, painter, option, widget=None):
-            from gui.style import TEXT_COLOR
+            from gui.gui_utils.style import TEXT_COLOR
             color = QColor(TEXT_COLOR)
             painter.setPen(Qt.NoPen)
 
@@ -2393,7 +2451,7 @@ class DraggableMember(QGraphicsObject):
 class ConnectionLine(QGraphicsPathItem):
     def __init__(self, parent, source_member, target_member=None, config=None, *, temp_indices=None):
         super().__init__()
-        from gui.style import TEXT_COLOR
+        from gui.gui_utils.style import TEXT_COLOR
         self.parent = parent
         self.selection_path = None
         # self.looper_midpoint = None
@@ -2461,13 +2519,6 @@ class ConnectionLine(QGraphicsPathItem):
         path = self._calculate_path(start_point, end_point)
         self.setPath(path)
         self.updateSelectionPath()
-
-    @staticmethod
-    def blend_colors(color1, color2, ratio):
-        r = int(color1.red() * (1 - ratio) + color2.red() * ratio)
-        g = int(color1.green() * (1 - ratio) + color2.green() * ratio)
-        b = int(color1.blue() * (1 - ratio) + color2.blue() * ratio)
-        return QColor(r, g, b)
 
     def _calculate_path(self, start_point, end_point):
         """Calculates and returns the QPainterPath for the line."""
@@ -2556,6 +2607,9 @@ class ConnectionLine(QGraphicsPathItem):
     def shape(self):
         return self.selection_path if self.selection_path else super().shape()
 
+    def boundingRect(self):
+        return super().boundingRect().adjusted(-15, -15, 15, 15)  # room for the branch label
+
     def paint(self, painter, option, widget):
         # For temp lines, use thicker width
         line_width = 4 if self.isSelected() and self.temp_indices else (2 if self.isSelected() else 0)
@@ -2564,9 +2618,10 @@ class ConnectionLine(QGraphicsPathItem):
 
 
         mappings_data = self.config.get('mappings.data', [])
-        is_conditional = self.config.get('conditional', False)
-        if is_conditional:
-            current_pen.setStyle(Qt.DashLine)
+        if self.config.get('conditional', False) or self.config.get('branch'):
+            current_pen.setDashPattern([4, 6])
+        if any(mapping.get('source') == 'DELEGATE OUT' for mapping in mappings_data):
+            current_pen.setStyle(Qt.DotLine)
 
         if self.temp_indices:
             has_no_mappings = len(self.config.get('mappings.data', [])) == 0
@@ -2582,6 +2637,24 @@ class ConnectionLine(QGraphicsPathItem):
                 
         painter.setPen(current_pen)
         painter.drawPath(self.path())
+
+        branch = self.config.get('branch')
+        if branch:
+            path = self.path()
+            if 90 < path.angleAtPercent(0.5) < 270:
+                path = path.toReversed()
+            metrics = painter.fontMetrics()
+            length = (path.length() - metrics.horizontalAdvance(branch)) / 2
+            painter.setPen(self.color)
+            for char in branch:
+                width = metrics.horizontalAdvance(char)
+                percent = path.percentAtLength(length + width / 2)
+                painter.save()
+                painter.translate(path.pointAtPercent(percent))
+                painter.rotate(-path.angleAtPercent(percent))
+                painter.drawText(QPointF(-width / 2, -3), char)
+                painter.restore()
+                length += width
 
         is_looper = self.config.get('looper', False)
         max_loops = self.config.get('max_loops', None)
@@ -2603,16 +2676,10 @@ class ConnectionPoint(QGraphicsEllipseItem):
         self.is_input = is_input
         # self.setBrush(QBrush(Qt.darkGray))
         self.setFlag(QGraphicsItem.ItemIgnoresTransformations)
-        from gui.style import TEXT_COLOR
+        from gui.gui_utils.style import TEXT_COLOR
         self.setPen(QPen(QColor(TEXT_COLOR), 0, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
         self.connections = []
         self.setVisible(False)
-
-    def setHighlighted(self, highlighted):
-        if highlighted:
-            self.setBrush(QBrush(Qt.red))
-        else:
-            self.setBrush(QBrush(Qt.darkGray))
 
     def contains(self, point):
         distance = (point - self.rect().center()).manhattanLength()
@@ -2658,22 +2725,25 @@ class MemberConfigWidget(ConfigWidget):
                 return
             member = workflow_settings.members_in_view[member_id]
             member.member_config.clear()
-            member.member_config.update(config)
+            member.member_config.update(resolve_members(config, {member.linked_id} - {None}))
 
             # Save back to source entity if linked
             if member.linked_id:
                 save_linked_config(member.linked_id, config)
+                workflow_settings.root_workflow_settings().sync_linked(member.linked_id, skip=member)
 
             workflow_settings.update_config()
             member.member_proxy.load()
         else:
             draggable_member = self.parent.parent
             draggable_member.member_config.clear()
-            draggable_member.member_config.update(config)
+            draggable_member.member_config.update(resolve_members(config, {draggable_member.linked_id} - {None}))
 
             # Save back to source entity if linked
             if draggable_member.linked_id:
                 save_linked_config(draggable_member.linked_id, config)
+                draggable_member.workflow_settings.root_workflow_settings().sync_linked(
+                    draggable_member.linked_id, skip=draggable_member)
 
             draggable_member.workflow_settings.update_config()
             draggable_member.workflow_settings.member_config_widget.hide()  # todo
@@ -2696,6 +2766,9 @@ class MemberConfigWidget(ConfigWidget):
             workflow_settings = self.parent
         
         member_settings_class = get_member_settings_class(member_type)
+        member_options = workflow_settings.header_widget.widgets[0].member_options_wgt
+        member_options.member_type = member_type
+        member_options.load_config(member_config)
         if not member_settings_class or member_type == 'workflow' or not workflow_settings.view.isVisible():
             self.member_header_widget.hide()
         else:
@@ -2744,7 +2817,7 @@ class MemberConfigWidget(ConfigWidget):
         source_member_id, target_member_id = line.source_member_id, line.target_member_id
         self.config_widget = InputSettings(self.parent)
         self.config_widget.input_key = (source_member_id, target_member_id)
-        self.rebuild_member(config=line.config)
+        self.rebuild_member(config=line.config | {'name': 'Input'})
         self.show()
 
     def rebuild_member(self, config):
@@ -2773,14 +2846,12 @@ class MemberConfigWidget(ConfigWidget):
         header_fields._update_link_icon(is_linked)
 
         popup_btn = getattr(header_fields, 'member_options_wgt', None)
-        if popup_btn and hasattr(popup_btn, 'config_widget'):
-            popup_btn.config_widget.load_config(config)
-            popup_btn.config_widget.load()
+        if popup_btn:
+            popup_btn.load_config(config)
 
         condition_btn = getattr(header_fields, 'condition_wgt', None)
-        if condition_btn and hasattr(condition_btn, 'config_widget'):
-            condition_btn.config_widget.load_config(config)
-            condition_btn.config_widget.load()
+        if condition_btn:
+            condition_btn.load_config(config)
         
         self.config_widget.load_config(config)
         self.config_widget.build_schema()
@@ -2818,6 +2889,7 @@ class HeaderFields(ConfigJoined):
                 icon_path=':/resources/icon-settings-solid.png',
             )
             self.btn_collapse.setFixedSize(25, 25)
+            self.btn_collapse.setProperty('class', 'plain-button')
             self.btn_collapse.clicked.connect(self.toggle_collapse)
             self.layout.addWidget(self.btn_collapse)
         config_fields = self.widgets[0]
@@ -2826,6 +2898,7 @@ class HeaderFields(ConfigJoined):
             sp.setRetainSizeWhenHidden(True)
             config_fields._TYPE_wgt.setSizePolicy(sp)
         if hasattr(config_fields, 'link_wgt'):
+            config_fields.link_wgt.setProperty('class', 'plain-button')
             sp = config_fields.link_wgt.sizePolicy()
             sp.setRetainSizeWhenHidden(True)
             config_fields.link_wgt.setSizePolicy(sp)
@@ -2964,7 +3037,7 @@ class HeaderFields(ConfigJoined):
                     'label_position': None,
                     'default': '',
                     'row_key': 0,
-                    'visibility_predicate': lambda: self.is_member_header,
+                    'visibility_predicate': lambda: self.is_member_header or (not is_readonly and self.parent.parent.can_simplify_view()),
                 },
                 {
                     'text': 'Condition',
@@ -3103,6 +3176,9 @@ class HeaderFields(ConfigJoined):
             self.btn_info = QPushButton()
             self.btn_info.setText('i')
             self.btn_info.setFixedSize(25, 25)
+            self.btn_info.setProperty('class', 'plain-button')
+            self.btn_prev_context.setProperty('class', 'plain-button')
+            self.btn_next_context.setProperty('class', 'plain-button')
 
             self.title_label.textChanged.connect(self.title_edited)
             self.btn_prev_context.clicked.connect(self.previous_context)

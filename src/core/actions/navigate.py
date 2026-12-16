@@ -4,17 +4,6 @@ from utils.helpers import set_module_type
 _last_path = None
 
 
-def record_path_change(new_path):
-    """Called from `ConfigWidget.update_page_map` whenever the current page path is recomputed."""
-    global _last_path
-    from core.actions import base as undo_history
-    if new_path == _last_path:
-        return
-    if _last_path is not None:  # skip the initial path set on startup
-        undo_history.record(NavigateAction(before=_last_path, after=new_path))
-    _last_path = new_path
-
-
 def set_last(path):
     global _last_path
     _last_path = path

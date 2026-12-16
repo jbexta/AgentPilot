@@ -32,6 +32,7 @@ class PopupMember(ConfigFields):
                 'text': 'Output role',
                 'type': 'combo',
                 'table_name': 'roles',
+                'allow_new': True,
                 'width': 90,
                 'tooltip': 'Set the primary output role for this member',
                 'default': member_class.default_role if member_class else 'assistant',
@@ -144,7 +145,7 @@ class PopupModel(ConfigJoined):
                             'text': 'Class name',
                             'type': str,
                             'label_position': None,
-                            'placeholder_text': 'Class name',
+                            'placeholder': 'Class name',
                             'default': '',
                         },
                         # {
@@ -204,6 +205,7 @@ class PopupModel(ConfigJoined):
                         'text': 'Map to role',
                         'type': 'combo',
                         'table_name': 'roles',
+                        'allow_new': True,
                         'width': 120,
                         'default': 'User',
                     },
@@ -288,25 +290,6 @@ class PopupModel(ConfigJoined):
 
             combo.currentIndexChanged.emit(combo.currentIndex())
             self.load()
-
-
-class PopupFields(ConfigFields):
-    def __init__(self, parent, schema=None):
-        super().__init__(parent=parent)
-        self.auto_label_width = True
-        self.schema = schema or []
-
-        self.setWindowFlags(Qt.Popup | Qt.FramelessWindowHint)
-        self.setFixedWidth(300)
-
-    def showEvent(self, event):
-        super().showEvent(event)
-        parent = self.parent
-        if parent:
-            btm_right = parent.rect().bottomRight()
-            btm_right_global = parent.mapToGlobal(btm_right)
-            btm_right_global_minus_width = btm_right_global - QPoint(self.width(), 0)
-            self.move(btm_right_global_minus_width)
 
 
 class PopupCondition(ConfigFields):

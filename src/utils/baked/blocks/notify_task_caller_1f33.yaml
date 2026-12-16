@@ -1,0 +1,29 @@
+uuid: 1f33499c-707a-45bd-955a-173b996a8529
+name: notify_task_caller
+config:
+  _TYPE: workflow
+  name: notify_task_caller
+  description: 'Stop hook for task agents: messages the chat that started the task with tasks_run when it stops, finished or not, queued until that chat isn''t running.'
+  members:
+  - id: '1'
+    linked_id: null
+    loc_x: 100
+    loc_y: 80
+    width: 450
+    height: 350
+    config:
+      _TYPE: code
+      name: Code block
+      language: Python
+      environment: 50
+      data: |
+        system.manager.tasks.notify_caller_soon(int(context_id))
+        return 'Done'
+  inputs: []
+  options:
+    autorun: true
+    show_hidden_bubbles: false
+    show_nested_bubbles: false
+    mini_view: false
+  params: []
+kind: ''

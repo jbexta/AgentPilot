@@ -1,5 +1,5 @@
 from PySide6.QtCore import QSize
-from PySide6.QtGui import QAction, QCursor, QIcon, QPixmap
+from PySide6.QtGui import QAction, QCursor, QFont, QIcon, QPixmap
 from PySide6.QtWidgets import QMenu, QMenuBar, QSizePolicy, QToolBar, QToolButton, QWidget, QWidgetAction
 
 from gui.gui_utils.layouts import CVBoxLayout
@@ -24,7 +24,7 @@ class CustomMenu(QWidget):
         return super().sizeHint()
 
     def _reload_predicate_for_item(self, item, inner_widget, item_prefix='', parent_visibility=None, parent_enabled=None):
-        skip_types = ['separator', 'stretch']
+        skip_types = ['separator', 'stretch', 'header']
         if item.get('type') in skip_types:
             return
 
@@ -106,7 +106,9 @@ class CustomMenu(QWidget):
         for item in self.schema:
             self._reload_predicate_for_item(item, self.inner_widget)
 
-    def show_popup_menu(self, parent=None, schema=None, position=None):
+    apply_stylesheet = reload_predicates
+
+    def show_popup_menu(self, parent=None, schema=None, position=None, hide_disabled=True):
         """
         Show a popup context menu at the specified position.
 
@@ -116,6 +118,8 @@ class CustomMenu(QWidget):
             Parent widget
         position : QPoint, optional
             Position to show menu, defaults to cursor position
+        hide_disabled : bool, optional
+            Leave disabled items out, instead of showing them greyed
         """
 
         def clean_predicates(schema) -> list:
@@ -137,8 +141,9 @@ class CustomMenu(QWidget):
 
             return new_schema
 
-        use_schema = schema if schema else self.schema
-        use_schema = clean_predicates(use_schema)
+        use_schema = self.schema if schema is None else schema
+        if hide_disabled:
+            use_schema = clean_predicates(use_schema)
 
         menu = self._create_menu_recursive(title='', schema=use_schema, parent=parent)
         pos = position or QCursor.pos()
@@ -157,7 +162,7 @@ class CustomMenu(QWidget):
             spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
             toolbar.addWidget(spacer)
             return
-        elif item.get('type') == 'create_standard':
+        elif item.get('type') in ('create_standard', 'header'):
             return
 
         # Handle flatmenu
@@ -224,7 +229,7 @@ class CustomMenu(QWidget):
     def create_toolbar(self, parent=None) -> QToolBar:
         toolbar = QToolBar(parent if parent else self)
         toolbar.setMovable(False)
-        icon_size = self.icon_size if self.icon_size else 16
+        icon_size = self.icon_size if self.icon_size else 14
         toolbar.setIconSize(QSize(icon_size, icon_size))
 
         if self.tool_button_style:
@@ -249,7 +254,7 @@ class CustomMenu(QWidget):
                 continue
             elif item.get('type') == 'stretch':
                 continue  # not applicable for QMenuBar
-            elif item.get('type') == 'create_standard':
+            elif item.get('type') in ('create_standard', 'header'):
                 continue  # not applicable for QMenuBar
             if 'flatmenu' in item:
                 print('Skipping flatmenu not supported for QMenuBar')
@@ -297,6 +302,13 @@ class CustomMenu(QWidget):
             return
         elif item.get('type') == 'stretch':
             menu.addSeparator()  # add a separator instead because stretch is not supported for QMenu
+            return
+        elif item.get('type') == 'header':
+            section = menu.addAction(item['text'])
+            section.setEnabled(False)
+            font = QFont()
+            font.setPointSize(8)
+            section.setFont(font)
             return
         elif item.get('type') == 'create_standard':
             widget = item.get('widget', None)

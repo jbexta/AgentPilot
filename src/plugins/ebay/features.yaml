@@ -1,0 +1,117 @@
+desc: An eBay page that searches listings, watches items and snipes auctions with
+  a last-second bid.
+eBay API:
+  desc: Calls go to eBay's Browse and Offer APIs with OAuth tokens made from the
+    keyset in Settings > Secrets.
+  credentials:
+    desc: The App ID, Cert ID and a user refresh token are declared as secrets of
+      the plugin. A refresh token kept in the old settings is moved into the secrets.
+  tokens:
+    desc: An app token comes from the App ID and Cert ID, and a bidding token also
+      needs the refresh token. Each is reused until a minute before it expires.
+  missing keys:
+    desc: Without an App ID and Cert ID, or without a refresh token when bidding,
+      a call fails with a message linking to the eBay keys page.
+  errors:
+    desc: A failed sign in shows eBay's error description, and a failed call shows
+      the status and eBay's first error message.
+  marketplace:
+    desc: Every call is sent to the marketplace chosen in the eBay settings, GB by
+      default.
+  search():
+    desc: Fetches one page of 50 listings for the keywords, sorted as chosen.
+    auctions only:
+      desc: Auctions only limits the search to auction listings.
+    max price:
+      desc: A max price limits listings to that price in the marketplace's currency.
+  item parsing:
+    desc: A listing's price is its current bid, else its price. Bids, end time, auction
+      flag, condition, seller and link are kept, with blanks for missing ones.
+  place bid:
+    desc: Places a proxy bid of up to the max bid, in the listing's currency.
+  bid result:
+    desc: Once an auction has ended, tells whether the user won or lost it.
+  refresh item:
+    desc: Fetches a watched item's latest price, bids and end time into its row.
+Search tab:
+  desc: A search box, max price, Auctions only box and sort picker, the results
+    table and paging controls.
+  run a search:
+    desc: Enter or the Search button searches from the first page and shows the
+      listings with the total and the range shown.
+  auctions only:
+    desc: Ticking Auctions only limits the search to auctions, and unticking it
+      searches every listing.
+  max price:
+    desc: A max price limits the search to listings up to that price. Clearing
+      it removes the limit.
+  no results:
+    desc: A search that finds nothing says 'No results'.
+  failed search:
+    desc: A failed search says 'Search failed.', shows why, and keeps the listings
+      already shown.
+  paging:
+    desc: Next and Previous move between pages, each enabled only when there's a
+      page that way.
+  sort:
+    desc: Listings can be sorted by ending soonest, newly listed, lowest or highest
+      price, or best match.
+  results table:
+    desc: Each listing shows its title, price with currency, bids or 'Buy it now',
+      time left (or 'ended'), condition and seller.
+  watch:
+    desc: Watch stars the selected listing and adds it to the Watching tab. On a
+      watched listing the button reads Unwatch, which removes it again. Watch and
+      Open listing are disabled until a listing is selected.
+  open listing:
+    desc: Open listing, or double-clicking a listing, opens it on eBay in the browser.
+Watching tab:
+  desc: A tree of the watched items with their price, end time, snipe amount and
+    status, ending soonest first. Items can only be added from the search.
+  details:
+    desc: Selecting an item shows its title, price, bids, time left, condition, seller,
+      status and any snipe error.
+  max bid and snipe:
+    desc: Setting a max bid and ticking Snipe saves them, and the tree shows the
+      snipe amount.
+  notes:
+    desc: Notes typed for an item are saved with it.
+  refresh:
+    desc: Refresh fetches the item's latest price and bids and shows them. A failure
+      shows why.
+  open listing:
+    desc: Open listing opens the item on eBay in the browser.
+  stop watching:
+    desc: Delete asks to confirm before no longer watching the item.
+Snipe daemon:
+  desc: While the app runs, checks the watched items every 30 seconds and bids each
+    sniped item's max bid a few seconds before it ends.
+  schedule snipe:
+    desc: An auction with Snipe ticked and a max bid, ending within the next two checks,
+      gets a snipe scheduled once. Items without both, or not auctions, are left
+      alone.
+  place snipe:
+    desc: The snipe refreshes the item, waits until the lead time before the end,
+      then places the bid and marks it 'bid placed'.
+  snipe cancelled:
+    desc: Unticking Snipe before the snipe fires cancels it without bidding.
+  missed:
+    desc: A snipe that wakes after the item ended marks it 'missed'.
+  failed:
+    desc: A snipe that fails marks the item 'failed' with the error.
+  ended:
+    desc: An unbid item past its end is marked 'ended'.
+  result:
+    desc: Two minutes after an item with a bid placed ends, its status becomes won
+      or lost. A failed check leaves it to try again.
+  final statuses:
+    desc: Items that are won, lost, ended, missed or failed, or have no end time,
+      are no longer acted on.
+  stop:
+    desc: Stopping the daemon cancels the snipes scheduled.
+Settings:
+  desc: An eBay settings page.
+  marketplace:
+    desc: Picks the eBay marketplace searched and bid on.
+  snipe seconds:
+    desc: How long before the end a snipe bids, 1 to 60 seconds, 6 by default.

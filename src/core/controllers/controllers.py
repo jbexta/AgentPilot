@@ -10,5 +10,5 @@ class ControllersController(ModulesController):
             class_based=True,
             inherit_from='ModulesController',
             description="Module type management controllers",
-            long_description="Controller modules define different types of modules"
+            long_description="Define different types of modules and how they're tested"
         )

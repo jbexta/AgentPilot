@@ -2,7 +2,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QLinearGradient, QPainter
 from PySide6.QtWidgets import QApplication, QWidget
 
-from gui.style import ACCENT_COLOR_1
+from gui.gui_utils.style import ACCENT_COLOR_1
 
 
 class ComputerUseOverlay(QWidget):

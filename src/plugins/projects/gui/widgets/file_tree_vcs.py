@@ -21,6 +21,7 @@ VCS_COLORS = {
     'untracked': '#73c991',
     'deleted': '#c74e39',
     'conflict': '#e4676b',
+    'ignored': '#8c8c8c',
 }
 
 
@@ -33,6 +34,7 @@ class FileTreeVcs(FileTreeExtension):
         super().__init__(tree)
         self.repo_root = None
         self.repo_status = {}
+        self.repo_ignored = ()
         self.repo_branch = ''
         self.repo_branches = []
         self.repo_remotes = []
@@ -103,7 +105,7 @@ class FileTreeVcs(FileTreeExtension):
             return
         try:
             root = await vcs.repo_root(tree.current_path)
-            entries = await vcs.status(root) if root else {}
+            entries = await vcs.status(root, ignored=True) if root else {}
             branch, branches = await vcs.branches(root) if root else ('', [])
             remotes = await vcs.remotes(root) if root else []
             self._vcs_error = None
@@ -124,10 +126,14 @@ class FileTreeVcs(FileTreeExtension):
         if not shiboken6.isValid(self):
             return
         self.repo_remotes = remotes
-        state = (root, entries, branch, branches)
-        if state == (self.repo_root, self.repo_status, self.repo_branch, self.repo_branches):
+        ignored = tuple(path.rstrip('/') + '/' for path, code in entries.items() if code == '!!')
+        entries = {path: code for path, code in entries.items() if code != '!!'}
+        state = (root, entries, ignored, branch, branches)
+        if state == (self.repo_root, self.repo_status, self.repo_ignored,
+                     self.repo_branch, self.repo_branches):
             return
-        self.repo_root, self.repo_status, self.repo_branch, self.repo_branches = state
+        (self.repo_root, self.repo_status, self.repo_ignored,
+         self.repo_branch, self.repo_branches) = state
         self.setVisible(root is not None)
         tree.nav_panel.dir_tree.viewport().update()
         tree.file_view.get_current_view().viewport().update()
@@ -166,7 +172,9 @@ class FileTreeVcs(FileTreeExtension):
     def item_color(self, path, is_dir):
         if not self.repo_root:
             return None
-        state = vcs.state(self.repo_status, vcs.rel_path(self.repo_root, path), is_dir)
+        rel = vcs.rel_path(self.repo_root, path)
+        state = 'ignored' if (rel + '/').startswith(self.repo_ignored) else vcs.state(
+            self.repo_status, rel, is_dir)
         return QColor(VCS_COLORS[state]) if state else None
 
     @qasync.asyncSlot()
@@ -227,9 +235,9 @@ class FileTreeVcs(FileTreeExtension):
         if reply == QMessageBox.Yes:
             self.run_vcs(vcs.push)
 
-    def add_context_actions(self, menu, paths):
+    def context_menu_items(self, paths):
         if not self.repo_root:
-            return
+            return []
         rels = [vcs.rel_path(self.repo_root, p) for p in paths]
         codes = [
             code for path, code in self.repo_status.items()
@@ -239,23 +247,54 @@ class FileTreeVcs(FileTreeExtension):
                 for rel in rels
             )
         ]
-        menu.addSeparator()
-        if len(paths) == 1 and not rels[0].startswith('..'):
-            if rels[0] in self.repo_status or rels[0] + '/' in self.repo_status:
-                menu.addAction("Show Diff").triggered.connect(
-                    lambda: self.open_vcs_panel(0, paths[0]))
-            menu.addAction("History").triggered.connect(
-                lambda: self.open_vcs_panel(1, paths[0]))
-        if any(code[1] != ' ' for code in codes):
-            menu.addAction("Stage").triggered.connect(
-                lambda: self.run_vcs(vcs.stage, paths))
-        if any(code[0] not in ' ?' for code in codes):
-            menu.addAction("Unstage").triggered.connect(
-                lambda: self.run_vcs(vcs.unstage, paths))
-        if any(code != '??' and 'A' not in code and 'R' not in code for code in codes):
-            menu.addAction("Revert Changes").triggered.connect(
-                lambda: self.revert_paths(paths))
-        menu.addSeparator()
+        in_repo = len(paths) == 1 and not rels[0].startswith('..')
+        items = [
+            {
+                'text': 'Show Diff',
+                'target': lambda: self.open_vcs_panel(0, paths[0]),
+                'visibility_predicate': in_repo and (
+                    rels[0] in self.repo_status
+                    or rels[0] + '/' in self.repo_status),
+            },
+            {
+                'text': 'History',
+                'target': lambda: self.open_vcs_panel(1, paths[0]),
+                'visibility_predicate': in_repo,
+            },
+            {
+                'text': 'Stage',
+                'target': lambda: self.run_vcs(vcs.stage, paths),
+                'visibility_predicate': any(code[1] != ' ' for code in codes),
+            },
+            {
+                'text': 'Unstage',
+                'target': lambda: self.run_vcs(vcs.unstage, paths),
+                'visibility_predicate': any(code[0] not in ' ?' for code in codes),
+            },
+            {
+                'text': 'Untrack',
+                'target': lambda: self.run_vcs(vcs.untrack, paths),
+                'visibility_predicate': set(codes) != {'??'} and not any(
+                    rel == '.' or rel.startswith('..') or (rel + '/').startswith(self.repo_ignored)
+                    for rel in rels),
+            },
+            {
+                'text': 'Add to gitignore',
+                'target': lambda: self.run_vcs(vcs.add_to_gitignore, paths),
+                'visibility_predicate': not any(
+                    rel == '.' or rel.startswith('..') or (rel + '/').startswith(self.repo_ignored)
+                    for rel in rels),
+            },
+            {
+                'text': 'Revert Changes',
+                'target': lambda: self.revert_paths(paths),
+                'visibility_predicate': any(
+                    code != '??' and 'A' not in code and 'R' not in code
+                    for code in codes),
+            },
+        ]
+        items = [item for item in items if item['visibility_predicate']]
+        return [{'text': 'VCS', 'submenu': items}] if items else []
 
 
 class TrustFolderDialog(QDialog):

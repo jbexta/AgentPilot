@@ -1,13 +1,18 @@
-from PySide6.QtWidgets import QLabel, QHBoxLayout, QWidget
-from PySide6.QtGui import Qt
+from PySide6.QtWidgets import QDialog, QLabel, QHBoxLayout, QWidget
 
 from gui import system
-from gui.gui_utils.helpers import find_attribute, set_style_property
+from gui.gui_utils.helpers import (
+    find_attribute, find_main, safe_single_shot, set_style_property,
+)
 from gui.gui_utils.icon_button import IconButton
+from gui.gui_utils.new_item_dialog import NewNamedItemDialog
 from gui.widgets.config_db_tree import ConfigDBTree
 from gui.widgets.config_joined import ConfigJoined
 from gui.widgets.config_fields import ConfigFields
 from gui.widgets.config_json_tree import ConfigJsonTree
+from plugins.workflows.environments.safe_integrated import (
+    DEFAULT_IMPORTS, DEFAULT_METHODS)
+from utils.helpers import exec_non_modal
 
 
 class Page_Environments_Settings(ConfigDBTree):
@@ -56,6 +61,20 @@ class Page_Environments_Settings(ConfigDBTree):
     def on_edited(self):
         system.manager.environments.load()
 
+    def get_new_item_values(self):
+        dialog = NewNamedItemDialog(
+            self, 'New Environment', 'Create a new environment',
+            description_placeholder='What is the environment for? An agent '
+                                    'will set it up',
+        )
+        if exec_non_modal(dialog) != QDialog.Accepted:
+            return None
+        if dialog.description:
+            safe_single_shot(0, lambda: find_main().ask_page_editor(
+                f'Set up the new environment "{dialog.name}": '
+                f'{dialog.description}'))
+        return {'name': dialog.name}
+
     class EnvironmentConfig(ConfigJoined):
         def __init__(self, parent):
             super().__init__(parent=parent, layout_type='vertical')
@@ -63,12 +82,14 @@ class Page_Environments_Settings(ConfigDBTree):
             self.widgets = [
                 self.EnvironmentFields(parent=self),
                 self.DockerSettings(parent=self),
+                self.SafeSettings(parent=self),
             ]
 
         class EnvironmentFields(ConfigFields):
             def __init__(self, parent):
                 super().__init__(
                     parent=parent,
+                    add_stretch_to_end=False,
                     schema=[
                         {
                             'text': 'Environment Type',
@@ -81,19 +102,17 @@ class Page_Environments_Settings(ConfigDBTree):
 
             def load_config(self, json_config=None):
                 super().load_config(json_config)
-                env_type = self.config.get('environment_type', '')
-                docker_widget = self.parent.widgets[1]
-                docker_widget.setVisible(
-                    env_type.lower() == 'docker'
-                )
+                self.show_type_settings()
 
             def update_config(self):
                 super().update_config()
-                env_type = self.config.get('environment_type', '')
-                docker_widget = self.parent.widgets[1]
-                docker_widget.setVisible(
-                    env_type.lower() == 'docker'
-                )
+                self.show_type_settings()
+
+            def show_type_settings(self):
+                env_type = self.config.get('environment_type', '').lower()
+                self.parent.widgets[1].setVisible(env_type == 'docker')
+                self.parent.widgets[2].setVisible(
+                    env_type == 'safe_integrated')
 
         class DockerSettings(ConfigJoined):
             """Docker-specific settings, shown when type is Docker."""
@@ -376,3 +395,59 @@ class Page_Environments_Settings(ConfigDBTree):
                             'prompt': 'Remove this environment variable?',
                         },
                     )
+
+        class SafeSettings(ConfigFields):
+            """Restricted Python settings, shown when type is
+            safe_integrated."""
+
+            def __init__(self, parent):
+                super().__init__(parent=parent)
+                self.conf_namespace = 'safe'
+                self.schema = [
+                    {
+                        'text': 'Allowed imports',
+                        'key': 'imports',
+                        'type': 'list',
+                        'of_type': 'text',
+                        'default': DEFAULT_IMPORTS,
+                        'label_position': 'top',
+                        'tooltip': (
+                            'Modules the code can import. Their own '
+                            'imports stay hidden unless allowed too, '
+                            'e.g. collections.abc'
+                        ),
+                    },
+                    {
+                        'text': 'App methods',
+                        'key': 'methods',
+                        'type': 'list',
+                        'of_type': 'text',
+                        'default': DEFAULT_METHODS,
+                        'label_position': 'top',
+                        'tooltip': (
+                            'Methods the code can call, e.g. sql.execute '
+                            'or system.manager.blocks.get. They run in '
+                            'the app, unrestricted'
+                        ),
+                    },
+                    {
+                        'text': 'Timeout (minutes)',
+                        'key': 'timeout',
+                        'type': int,
+                        'minimum': 1,
+                        'maximum': 9999,
+                        'default': 5,
+                        'has_toggle': True,
+                    },
+                    {
+                        'text': 'Memory limit (MB)',
+                        'key': 'memory_mb',
+                        'type': int,
+                        'minimum': 128,
+                        'maximum': 65536,
+                        'default': 1024,
+                        'has_toggle': True,
+                        'tooltip': 'Only enforced on Linux',
+                    },
+                ]
+                self.hide()

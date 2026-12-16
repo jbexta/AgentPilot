@@ -9,7 +9,7 @@ import lyricsgenius
 import qasync
 
 from PySide6.QtWidgets import (
-    QComboBox, QListWidget, QListWidgetItem,
+    QListWidget, QListWidgetItem,
     QMessageBox, QSplitter, QSizePolicy, QStackedWidget,
     QStyle, QWidget, QPushButton, QSlider, QLabel,
 )
@@ -37,7 +37,7 @@ from utils.helpers import (
 from plugins.workflows.utils.workflows import (
     compute_workflow_async, merge_config_into_workflow_config,
 )
-from plugins.workflows.utils.download import download_url_to_file
+from plugins.workflows.members import download_url_to_file
 from plugins.workflows.widgets.chat_widget import ChattableWorkflowWidget
 
 
@@ -808,42 +808,6 @@ class Page_Slopify(ConfigWidget):
                 or self.media_player.playbackState()
                 == QMediaPlayer.StoppedState):
             self.play_track(new_idx)
-
-    # ------------------------------------------------------------------
-    # Track management
-    # ------------------------------------------------------------------
-
-    def _add_track(self, filepath, artist_id):
-        """Insert a track into the DB + queue, auto-play if idle."""
-        title = os.path.splitext(os.path.basename(filepath))[0]
-        artist_name, avatar_path = self._load_artist_metadata(artist_id)
-
-        duration_ms = 0
-        if filepath.lower().endswith('.wav'):
-            from utils.media import get_audio_file_duration
-            duration_ms = get_audio_file_duration(filepath)
-
-        sql.execute("""
-            INSERT INTO slopify_tracks
-                (filepath, title, duration_ms, artist_id)
-            VALUES (?, ?, ?, ?)
-        """, (filepath, title, duration_ms, artist_id))
-        track_id = sql.get_scalar("SELECT MAX(id) FROM slopify_tracks")
-
-        self.track_queue.tracks.append({
-            'id': track_id,
-            'filepath': filepath,
-            'title': title,
-            'duration_ms': duration_ms,
-            'artist_id': artist_id,
-            'artist': artist_name,
-            'avatar_path': avatar_path,
-        })
-        self.track_queue._refresh()
-        self.track_queue.table.scrollToBottom()
-
-        # if self.current_track_index == -1:
-        #     self.play_track(position)
 
     # ------------------------------------------------------------------
     # Playback
@@ -1745,7 +1709,7 @@ class Page_Slopify(ConfigWidget):
             data = rows or []
             self.table.load(data, schema=self.schema)
 
-            from gui.style import ACCENT_COLOR_1
+            from gui.gui_utils.style import ACCENT_COLOR_1
             for row_idx, row in enumerate(data):
                 if row[2]:
                     self.table.model._foreground_colors[row_idx] = \
@@ -1815,10 +1779,11 @@ class Page_Slopify(ConfigWidget):
             self.load()
             self.parent.track_queue.load_artist_filter()
 
-        def on_context_menu(self, menu):
-            menu.addSeparator()
-            btn_priority = menu.addAction('Priority')
-            btn_priority.triggered.connect(self.toggle_priority)
+        def context_menu_items(self):
+            return [
+                {'type': 'separator'},
+                {'text': 'Priority', 'target': self.toggle_priority},
+            ]
 
         def toggle_priority(self):
             item_ids = self.get_selected_item_ids()

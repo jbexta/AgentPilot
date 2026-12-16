@@ -3,11 +3,10 @@ import html
 import json
 
 from PySide6.QtCore import QUrl
-from PySide6.QtGui import Qt, QTextCursor
+from PySide6.QtGui import Qt, QTextCursor, QTextOption
 
 from gui import system as gui_system
 from plugins.workflows.bubbles import MessageBubble, MessageButton
-from plugins.workflows.utils.runs import get_run_manager
 from utils.helpers import message_button, set_module_type
 
 DIFF_ADD_COLOR = '#4ade80'
@@ -97,7 +96,8 @@ class AgentToolBubble(MessageBubble):
     def __init__(self, parent, message, **kwargs):
         self.approval_prompt = ''
         super().__init__(parent, message, **kwargs)
-        get_run_manager().changed.connect(self.refresh_approval)
+        self.setWordWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
+        gui_system.manager.runs.signals.changed.connect(self.refresh_approval)
         self.refresh_approval()
 
     def _tool_field(self, key):
@@ -111,12 +111,12 @@ class AgentToolBubble(MessageBubble):
         return self._tool_field('id')
 
     def awaiting_approval(self):
-        return get_run_manager().is_awaiting_confirm(self.workflow.context_id, self.tool_use_id)
+        return gui_system.manager.runs.is_awaiting_confirm(self.workflow.context_id, self.tool_use_id)
 
     def refresh_approval(self):
         """Show the approval prompt and buttons while the run awaits the
         user's decision on this tool use."""
-        prompt = get_run_manager().confirm_label(self.workflow.context_id, self.tool_use_id)
+        prompt = gui_system.manager.runs.confirm_label(self.workflow.context_id, self.tool_use_id)
         if prompt == (self._tool_field('name') or '').removeprefix('mcp__ui__'):
             prompt = ''  # already shown as the tool name
         if prompt != self.approval_prompt:
@@ -133,7 +133,7 @@ class AgentToolBubble(MessageBubble):
         self.refresh_approval()
 
     def resolve_approval(self, approved):
-        get_run_manager().resolve_confirm(self.workflow.context_id, self.tool_use_id, approved)
+        gui_system.manager.runs.resolve_confirm(self.workflow.context_id, self.tool_use_id, approved)
 
     @message_button('btn_accept')
     class AcceptButton(_ApprovalButton):
@@ -160,9 +160,11 @@ class AgentToolBubble(MessageBubble):
                 name = data.get('name', 'Tool')
                 tool_input = data.get('input') or {}
                 if data.get('diff'):
-                    self._render_diff(text, name, data['diff'])
+                    self._render_diff(text, name, data['diff'], data.get('failed'))
                     return
-                if name == 'ExitPlanMode':
+                if name == 'mcp__ui__a2ui_render_ui':
+                    display_text = '*Showed a form*'
+                elif name == 'ExitPlanMode':
                     display_text = (
                         f"**Plan**\n\n{tool_input.get('plan', '')}"
                     )
@@ -170,8 +172,8 @@ class AgentToolBubble(MessageBubble):
                     display_text = (
                         f"**Searching**\n\n{tool_input.get('query', '')}"
                     )
-                elif name == 'Bash':
-                    title = '**Bash**' + (' · *background*' if tool_input.get('run_in_background') else '')
+                elif data.get('kind') == 'execute' and tool_input.get('command'):
+                    title = f'**{name}**' + (' · *background*' if tool_input.get('run_in_background') else '')
                     description = tool_input.get('description', '')
                     display_text = '\n\n'.join(filter(None, (
                         title,
@@ -189,11 +191,15 @@ class AgentToolBubble(MessageBubble):
                     display_text = (
                         f"{header}\n```\n{file_path} [{offset}:{offset + limit}]\n```"
                     )
+                elif name.startswith('mcp__ui__') and (app_display := self._app_tool_display(name, tool_input)):
+                    display_text = app_display
                 elif not tool_input:
                     display_text = f"**{name}**"
                 else:
                     args = json.dumps(tool_input, indent=2)[:500]
                     display_text = f"**{name}**\n\n```\n{args}\n```"
+                if data.get('failed'):
+                    display_text = f'*✗ Failed*\n\n{display_text}'
             except (ValueError, TypeError):
                 display_text = text
         if self.approval_prompt:
@@ -201,7 +207,22 @@ class AgentToolBubble(MessageBubble):
             display_text = f'*{prompt}*\n\n{display_text}'
         super().setMarkdownText(text, display_text=display_text)
 
-    def _render_diff(self, text, name, diff):
+    @staticmethod
+    def _app_tool_display(name, tool_input):
+        """The `display` markdown of a manager tool's call, if it has one."""
+        tool = next((
+            t for t in gui_system.manager.tools.get_manager_tools()
+            if f"mcp__ui__{t['name']}" == name and t.get('display')
+        ), None)
+        if tool is None:
+            return None
+        try:
+            kind = tool['manager'].replace('_', ' ').title().removesuffix('s')
+            return tool['display'](getattr(gui_system.manager, tool['manager']), kind, **tool_input)
+        except ValueError:  # the item is gone
+            return None
+
+    def _render_diff(self, text, name, diff, failed=False):
         file_path = diff.get('path', '')
         old = diff.get('old_text') or ''
         new = diff.get('new_text') or ''
@@ -236,6 +257,8 @@ class AgentToolBubble(MessageBubble):
         counts = f'&nbsp;&nbsp;<span style="color:{DIFF_ADD_COLOR}">+{adds}</span>'
         if dels:
             counts += f' <span style="color:{DIFF_DEL_COLOR}">-{dels}</span>'
+        if failed:
+            counts = f'&nbsp;&nbsp;<span style="color:{DIFF_DEL_COLOR}">✗ Rejected</span>'
         prompt = html.escape(self.approval_prompt).replace('\n', '<br>')
         header = (
             (f'<i>{prompt}</i><br>' if prompt else '')

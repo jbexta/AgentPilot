@@ -1,15 +1,17 @@
+import asyncio
 import json
 import os
 
-from PySide6.QtWidgets import QMessageBox
 from typing_extensions import override
 
+from plugins.workflows.managers.providers import CONNECTION_ERRORS
 from utils.helpers import BaseManager, convert_model_json_to_obj, display_message
 from utils import sql
 from gui import system
 
 
 LIVE_MODELS = ('gpt-live-1',)
+RUN_ATTEMPTS = 3
 
 class ModelsManager(BaseManager):
     llm_crud = False  # rows need an api_id
@@ -39,8 +41,13 @@ class ModelsManager(BaseManager):
                 COALESCE(a.api_key, ''),
                 m.metadata
             FROM models m
-            LEFT JOIN apis a
+            JOIN apis a
                 ON m.api_id = a.id""")
+        self.clear()
+        self.api_ids.clear()
+        self.model_api_ids.clear()
+        self.model_aliases.clear()
+        self.model_metadata.clear()
         for model_name, alias, model_config, api_config, provider, kind, api_id, api_name, api_key, metadata in model_res:
             if provider is None:
                 print(f"Skipping model '{model_name}' with no provider.")
@@ -53,7 +60,7 @@ class ModelsManager(BaseManager):
         model_config = {**json.loads(api_config), **json.loads(model_config)}
         if api_key != '':
             # model_config['api_key'] = api_key
-            model_config['api_key'] = os.environ.get(api_key[1:], 'NA') if api_key.startswith('$') else api_key
+            model_config['api_key'] = self.system.secrets.resolve_provider(api_key, 'NA')
         if api_id not in self.api_ids:
             self.api_ids[api_id] = api_name
 
@@ -74,19 +81,19 @@ class ModelsManager(BaseManager):
 
         return model
 
-    def is_live(self, model_obj):
-        """Return True if the model is a GPT-Live (full duplex speech-to-speech) model."""
-        model_obj = convert_model_json_to_obj(model_obj)
-        return model_obj['_model_name'] in LIVE_MODELS
-
     async def run_model(self, model_obj, **kwargs):
         model_obj = convert_model_json_to_obj(model_obj)
         provider = system.manager.providers.get(model_obj['provider'])
         if provider is None:
             raise ValueError(f"Provider '{model_obj['provider']}' not found.")
         await self._refresh_stale_media(model_obj, provider)
-        rr = await provider.run_model(model_obj, **kwargs)
-        return rr
+        for attempt in range(RUN_ATTEMPTS):
+            try:
+                return await provider.run_model(model_obj, **kwargs)
+            except CONNECTION_ERRORS:
+                if attempt == RUN_ATTEMPTS - 1:
+                    raise
+                await asyncio.sleep(2 ** attempt)
 
     async def _refresh_stale_media(self, model_obj, provider):
         """Re-upload media-upload params whose hosted URLs have expired.
@@ -164,8 +171,3 @@ class ModelsManager(BaseManager):
                 sql.execute(
                     f"UPDATE {table} SET config = REPLACE(config, ?, ?)",
                     (old_esc, new_esc))
-
-    @override
-    def delete(self, key, where_field='id'):
-        sql.execute("DELETE FROM models WHERE api_id = ?;", (key,))
-        super().delete(key, where_field)

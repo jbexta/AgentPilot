@@ -10,5 +10,5 @@ class DaemonsController(ModulesController):
             class_based=True,
             inherit_from=None,
             description="Background tasks or periodic jobs",
-            long_description="Daemon modules are background processes that run continuously"
+            long_description="Background processes that run continuously"
         )

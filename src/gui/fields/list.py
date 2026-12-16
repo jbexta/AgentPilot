@@ -109,7 +109,8 @@ class List(QWidget):
         # Add button
         self.add_button = QPushButton('+')
         self.add_button.setFixedSize(30, 25)
-        self.add_button.clicked.connect(self.add_field)
+        self.add_button.setProperty('class', 'icon-button')
+        self.add_button.clicked.connect(lambda: self.add_field())
 
         add_button_container = QHBoxLayout()
         add_button_container.setContentsMargins(0, 5, 0, 0)
@@ -156,6 +157,7 @@ class List(QWidget):
         # Create remove button
         remove_button = QPushButton('-')
         remove_button.setFixedSize(25, 25)
+        remove_button.setProperty('class', 'icon-button')
         remove_button.clicked.connect(lambda: self.remove_field(row_widget, field_widget))
 
         # Add widgets to row

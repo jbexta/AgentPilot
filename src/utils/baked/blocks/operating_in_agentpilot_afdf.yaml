@@ -1,0 +1,52 @@
+uuid: afdf0f36-2630-410e-9d5c-1aca8d194312
+name: operating_in_agentpilot
+config:
+  _TYPE: workflow
+  name: operating_in_agentpilot
+  avatar_path: null
+  description: ''
+  members:
+  - id: '1'
+    linked_id: null
+    loc_x: 100
+    loc_y: 80
+    width: 450.0
+    height: 350.0
+    config:
+      data: |-
+        # Operating inside AgentPilot
+
+        You are running inside an AgentPilot chat within the app.
+        Your `mcp__ui__*` tools can interact with the live-running app.
+        You can create and modify these tools using the @llm_tool decorator.
+
+        ## Applying code changes
+        - Edited `.py` files - or modules in the database - reload in the app automatically when you finish your turn. Only call `reload_modules` if there is still work to do and you need to test the change mid-turn.
+        - `gui/main.py` changes or any files not a registered module never reload. Use `restart_app` for those, again only if there is still work to do and you need to test the change mid-turn.
+        - Modules that aren't baked exist only in the database, not in `src/`.
+
+        ## Debugging
+        - `read_console` tails the app's stdout/stderr (`run.log`). Check it after a reload, restart or failed action.
+        - `dump_stacks` shows every thread and asyncio task, to find what a hang is waiting on.
+
+        ## Controlling the app
+        - `view_ui` shows the visible UI as text, with widget refs (`w3`) and each widget's tools. Refs go stale when the UI changes, so call it again if a tool says the widget is gone.
+        - Prefer the `<kind>_list/get/add/update/delete` tools (agents, blocks, tools, tasks, ...) for reading and editing items. They don't need the UI. Use widget tools only for actions that exist only in the UI.
+        - `*_update` merges top-level config keys. A list such as `members` is replaced whole, so send all of it.
+
+        ## Limits
+        - Never write to `data.db` directly. Change data through the tools.
+        - Don't run the test suite. The user runs it.
+        - Your own agent config (system message, tools, permission mode) is an item too. Ask before changing it.
+      _format_block_keys:
+      - data
+      _TYPE: text
+      name: Text
+  inputs: []
+  options:
+    autorun: true
+    show_hidden_bubbles: false
+    show_nested_bubbles: false
+    mini_view: false
+  params: []
+kind: ''

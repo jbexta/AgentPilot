@@ -4,12 +4,14 @@ from PySide6.QtWidgets import QWidget
 from gui.fields.combo import BaseCombo
 from gui.gui_utils.helpers import find_attribute, find_workflow_widget  # , BaseComboBox
 from gui.gui_utils.layouts import CVBoxLayout
-from utils import sql
+from plugins.workflows.utils.workflows import has_live_agent
 from utils.helpers import convert_model_json_to_obj, block_signals
 
 
 class InputSourceComboBox(QWidget):
     currentIndexChanged = Signal(int)
+    option_schema = []
+
     def __init__(self, parent, **kwargs):
         super().__init__(parent)
         self.parent = parent
@@ -146,6 +148,10 @@ class InputSourceComboBox(QWidget):
             structure = self.parent.get_structure_sources()
             if len(structure) > 0:
                 allowed_outputs.append('Structure')
+            workflow = find_workflow_widget(self)
+            source_member = workflow.members_in_view[self.parent.source_member_id]
+            if has_live_agent(source_member.member_config):
+                allowed_outputs.append('DELEGATE OUT')
 
             with block_signals(self):
                 self.clear()

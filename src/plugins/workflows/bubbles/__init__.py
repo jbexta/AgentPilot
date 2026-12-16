@@ -16,6 +16,7 @@ and interaction patterns within the chat interface.
 """  # unchecked
 
 import platform
+import re
 
 from PySide6 import QtWidgets
 from PySide6.QtWidgets import *
@@ -26,9 +27,10 @@ from gui import system as gui_system
 from gui.gui_utils.helpers import find_chat_widget
 from gui.gui_utils.icon_button import IconButton
 from utils.helpers import apply_alpha_to_hex
-from utils import sql
 
 import mistune
+
+render_markdown = mistune.create_markdown(plugins=['table', 'strikethrough'])
 
 
 def get_bubble_attr(role, attr, default=None):
@@ -54,6 +56,7 @@ class MessageBubble(QTextEdit):
     bubble_text_color = None  # None means: use display.text_color from config
     bubble_image_size = 25
     show_bubble = True
+    llm_visible = True
     wrap_code = False  # wrap code blocks instead of widening the document
 
     def __init__(self, parent, message, **kwargs):
@@ -64,16 +67,6 @@ class MessageBubble(QTextEdit):
         self.member_id: str = None
         # print(f"MessageBubble: {message.id} {message.member_id} {message.role}")
         self.setContentsMargins(5, 0, 0, 0)
-
-        # Per-instance style overrides via kwargs (default to class attrs).
-        self.bubble_bg_color = kwargs.get('bubble_bg_color', self.bubble_bg_color)
-        self.bubble_text_color = kwargs.get('bubble_text_color', self.bubble_text_color)
-        if self.bubble_text_color is None:
-            self.bubble_text_color = gui_system.manager.config.get('display.text_color', '#ffcacdd5')
-        self.bubble_bg_opacity = kwargs.get('bubble_bg_opacity', self.bubble_bg_opacity)
-        if self.bubble_bg_opacity != 1.0:
-            self.bubble_bg_color = apply_alpha_to_hex(
-                self.bubble_bg_color, self.bubble_bg_opacity)
 
         self.role: str = None
         self.log = None
@@ -98,6 +91,7 @@ class MessageBubble(QTextEdit):
         self.textChanged.connect(self.on_text_edited)
 
         self.installEventFilter(self)
+        self.apply_stylesheet()
 
         self.workflow = self.parent.parent.workflow
         self.branch_entry = {}
@@ -137,6 +131,16 @@ class MessageBubble(QTextEdit):
             self.branch_buttons = self.BubbleBranchButtons(self.branch_entry, parent=self)
             self.branch_buttons.hide()
 
+    def get_colors(self):
+        """The bubble's background and text colours."""
+        text_color = type(self).bubble_text_color or gui_system.manager.config.get('display.text_color', '#ffcacdd5')
+        return type(self).bubble_bg_color, text_color
+
+    def apply_stylesheet(self):
+        self.bubble_bg_color, self.bubble_text_color = self.get_colors()
+        if self.bubble_bg_opacity != 1.0:
+            self.bubble_bg_color = apply_alpha_to_hex(
+                self.bubble_bg_color, self.bubble_bg_opacity)
         # role_config = system.manager.roles.get(self.role, {})
         # bg_color = role_config.get('bubble_bg_color', '#252427')
         # text_color = role_config.get('bubble_text_color', '#999999')
@@ -144,6 +148,8 @@ class MessageBubble(QTextEdit):
             f"background-color: {self.bubble_bg_color}; "
             f"color: {self.bubble_text_color};"
         )
+        if self.text:
+            self.setMarkdownText(self.text)
 
     def extract_code_blocks(self, text):
         """Extracts code blocks, their first and last line number, and their language from a block of text"""
@@ -245,10 +251,6 @@ class MessageBubble(QTextEdit):
 
     def setMarkdownText(self, text, display_text=None):
         self.text = text
-        cursor = self.textCursor()
-
-        start = cursor.selectionStart()
-        end = cursor.selectionEnd()
 
         font = gui_system.manager.config.get('display.text_font', '')
         size = gui_system.manager.config.get('display.text_size', 15)
@@ -264,9 +266,20 @@ class MessageBubble(QTextEdit):
         hover_link_color = apply_alpha_to_hex(link_color, 0.7)
 
         if self.enable_markdown and not self.is_edit_mode:
-            text = mistune.markdown(display_text if display_text else text)
+            text = render_markdown(display_text if display_text else text)
+            text = re.sub(
+                r'<table>.*?</table>',
+                lambda m: re.sub(r'>\s+<', '><', m.group()),
+                text, flags=re.DOTALL,
+            )
             code_color = '#919191' if self.role != 'code' else bubble_text_color
+            border_color = apply_alpha_to_hex(bubble_text_color, 0.3)
             css_background = f"code {{ color: {code_color}; }}"
+            css_background += (
+                f" table {{ border-collapse: collapse; }}"
+                f" th, td {{ padding: 4px 8px;"
+                f" border: 1px solid {border_color}; }}"
+            )
             if self.wrap_code:
                 css_background += " pre { white-space: pre-wrap; }"
             css_font = f"body {{ color: {bubble_text_color}; font-family: {font}; font-size: {size}px; white-space: pre-wrap; }}"
@@ -426,22 +439,16 @@ class MessageBubble(QTextEdit):
 
     def _size_for(self, bubble_width):
         import math
-        cache_key = (bubble_width, self.frameWidth())
+        # The viewport (and so the document's text width) fills the contents rect.
+        chrome = self.size() - self.contentsRect().size()
+        cache_key = (bubble_width, chrome.toTuple())
         if cache_key in self._size_cache:
             return self._size_cache[cache_key]
         # Clone the document to avoid altering the state of the real one.
         doc = self.document().clone()
-        margins = self.contentsMargins()
-
-        # Chrome that eats into the viewport width: frame on both sides, the
-        # QTextEdit's internal document margin, and a small safety buffer so
-        # sub-pixel rounding in idealWidth() doesn't cause the last glyph to wrap.
-        frame = self.frameWidth() * 2
-        doc_margin = int(doc.documentMargin() * 2)
-        chrome = frame + doc_margin + 2
 
         # --- Step 1: Max text width = the bubble's width minus its own chrome.
-        available_width = bubble_width - chrome - margins.left() - margins.right()
+        available_width = bubble_width - chrome.width()
         max_text_width = available_width if available_width > 0 else 400
 
         # --- Step 2: Lay out once at the max width. Shrinking to the widest
@@ -455,13 +462,11 @@ class MessageBubble(QTextEdit):
         while block.isValid() and block.layout().lineCount() <= block.text().count(' ') + 1:
             block = block.next()
         wrapped = block.isValid()
-        final_text_width = max_text_width if wrapped else min(math.ceil(doc.idealWidth()), max_text_width)
+        # +2 so sub-pixel rounding doesn't wrap the last glyph.
+        final_text_width = max_text_width if wrapped else min(math.ceil(doc.idealWidth()) + 2, max_text_width)
 
         # --- Step 5: Return the total size, including the widget's margins and chrome.
-        hint_width = final_text_width + margins.left() + margins.right() + chrome
-        hint_height = text_height + margins.top() + margins.bottom() + frame
-
-        self._size_cache[cache_key] = QSize(hint_width, hint_height)
+        self._size_cache[cache_key] = chrome + QSize(final_text_width, math.ceil(text_height))
         return self._size_cache[cache_key]
 
     def minimumSizeHint(self):
@@ -550,6 +555,8 @@ class MessageBubble(QTextEdit):
             self.btn_next.setFixedSize(30, 12)
             self.btn_next.setProperty("class", "branch-buttons")
             self.btn_back.setProperty("class", "branch-buttons")
+            self.btn_next.setFlat(True)
+            self.btn_back.setFlat(True)
 
             self.reposition()
 

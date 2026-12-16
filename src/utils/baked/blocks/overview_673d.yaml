@@ -16,37 +16,43 @@ config:
       data: |-
         # Project Overview
 
-        This application is a modular desktop platform built with Python, PySide6 and qAsync. At its core, it features a dynamic architecture where modules—ranging from backend services to interactive GUI widgets—can be loaded and modified, even at runtime. This design empowers both developers and users to customize functionality and adapt the user interface to their evolving needs.
+        This application is a modular desktop platform built with Python, PySide6 and qAsync. At its core, it features a dynamic architecture where modules—ranging from backend services to interactive GUI widgets—are loaded and can be modified, even at runtime. This design empowers both developers and users to customize functionality and adapt the user interface to their evolving needs.
 
-        Beyond its modular foundation, the application ships with a powerful and extensible workflow engine, a task scheduler, project manager and block library. Together, these tools provide a robust environment for building AI agents and interactive user interfaces with ease.
+        Beyond its modular foundation, the application ships with a powerful and extensible workflow engine, a task scheduler, project manager and workflow library. Together, these tools provide a robust environment for building AI agents and interactive user interfaces with ease.
 
         ## Dependencies
         - Uses Poetry for dependency management (pyproject.toml)
-        - Python 3.11 required
-        - Key dependencies: PySide6, qasync, jinja2, litellm, instructor
+        - Python 3.11 required (any 3.11.x)
+        - Core dependencies: PySide6, qasync, keyring, pyautogui, cryptography. Plugin dependencies (e.g. jinja2, openai) are declared in each plugin's `plugin.toml` (see Plugins).
+        - LiteLLM is vendored at `src/plugins/litellm/litellm`, not installed from PyPI. `src/__main__.py` adds it to `sys.path`, as it does `src/plugins/finance/vendor`.
 
         ## Architecture Overview
 
-        The application follows a modular, plugin-based architecture centered around a `SystemManager`:
+        The application follows a modular, plugin-based architecture centered around the `SystemManager`:
 
-        - **SystemManager** (`src/gui/main.py`): Central orchestrator that dynamically loads all Manager modules, one of which is the `ModuleManager`.
+        - **SystemManager** (`src/gui/main.py`): Central orchestrator. It creates the `ModuleManager` itself, then uses it to find and build every other Manager module. When `modules.py` is reloaded, the `ModuleManager` is rebuilt first.
 
         - **ModuleManager** (`src/core/managers/modules.py`): A special `manager` module that loads and maintains all modules, even other `manager` modules.
 
         All modules fall under a specific type, each of these types are defined as `controller` modules under `src/core/controllers/`.
-        Note that because Controllers are themselves a type of module, they have their own `controller` module (`src/core/controllers/core/controllers.py`)
+        Note that because Controllers are themselves a type of module, they have their own `controller` module (`src/core/controllers/controllers.py`)
+        Plugins can define their own module types with a controller module in the plugin (see Plugins).
 
         The types of modules (Controllers) built in to the app are listed below:
 
         ### Core module types:
         {% for name, controller in system.modules.type_controllers.items() if controller.load_to_path.startswith("core.") %}
-        - **{{ name | capitalize }}**: {% if controller.description and controller.description != "None" %}{{ controller.description }} {% else %} _No description available._ {% endif %}
-        {% endfor %}
+        - **{{ name | capitalize }}**: {% if controller.long_description and controller.long_description != "None" %}{{ controller.long_description }} {% else %} _No description available._ {% endif %}{% endfor %}
 
         ### GUI module types:
         {% for name, controller in system.modules.type_controllers.items() if controller.load_to_path.startswith("gui.") %}
-        - **{{ name | capitalize }}**: {% if controller.description and controller.description != "None" %} {{ controller.description }} {% else %} _No description available._ {% endif %}
-        {% endfor %}
+        - **{{ name | capitalize }}**: {% if controller.long_description and controller.long_description != "None" %} {{ controller.long_description }} {% else %} _No description available._ {% endif %}{% endfor %}
+
+        ### Plugin module types:{% set ignored = git_ignored(system.modules.type_controllers.values() | map(attribute='load_to_path') | map('replace', '.', '/') | list) %}{% set ns = namespace(plugin='') %}{% for name, controller in system.modules.type_controllers.items() | sort(attribute='1.load_to_path') if controller.load_to_path.startswith("plugins.") and controller.load_to_path.replace('.', '/') not in ignored %}{% set plugin = controller.load_to_path.split('.')[1] %}{% if plugin != ns.plugin %}{% set ns.plugin = plugin %}
+
+        #### {{ plugin | replace('_', ' ') | title }}
+        {% endif %}
+        - **{{ name | capitalize }}**: {% if controller.long_description and controller.long_description != "None" %}{{ controller.long_description }} {% else %} _No description available._ {% endif %}{% endfor %}
 
         ## {{ gui_architecture }}
 
@@ -56,17 +62,33 @@ config:
         - Message history with branching support
         - Workflow state persistence and resumption
 
+        ### Database Upgrades
+
+        On startup, `Main.check_db()` compares the database's `app_version` setting to the newest version in `SQLUpgrade.versions` (`src/utils/sql_upgrade.py`). If it's older, it asks once whether to upgrade (No quits the app), then runs each newer version's method (`v0_5_0`, `v0_6_0`, …) in order on a copy of `data.db`. The original is kept as `data.db.old`, or `data.db.old.old` and so on if that exists. A database from a newer version than the app makes it quit.
+
+        - Schema changes go in the current version's method, never in a released one. Each method ends by setting `app_version` to its own version.
+        - Mirror them in `Main.patch_db()`, which runs on every startup, so databases already on the current version get them too.
+
         ### Baking
 
-        Baking saves an item from the database into a file in the source code, so it ships with the app. Right-click an item and choose Bake. With auto-bake on, a baked item is re-baked every time it's saved in the app.
+        Baking saves an item from the database into a file in the source code, so it ships with the app. Right-click an item and choose Bake. Baking is only possible when running from source.
 
-        **Items** (blocks, agents, skills, tasks, …) are saved as YAML files in `src/utils/baked/`. The database copy is the real one, and the YAML is only loaded back when the app is reset. So edit items in the app, not the YAML, or your change will be overwritten.
+        **Baking items** (blocks, agents, skills, tasks, …) saves the database entry as a YAML file in `src/utils/baked/[table]`, or in a plugin's `baked/[table]` (see Plugins). When running from source, the YAML is loaded back into the database on every startup. So edit items in the app, not the YAML, or your change will be overwritten.
 
-        **Modules** are saved as `.py` files in the source code. Here the file is the real one, and it's loaded into the database on every startup. So edit the `.py` file directly. Modules that aren't baked only exist in the database.
+        **Baking modules** saves a module database entry as a `.py` file in the source code. Here the file is the source of truth, and it's loaded into the database on every startup. So for modules, edit the `.py` files directly. Modules that aren't baked only exist in the database, so their database entry is the source of truth. They're only loaded when the System setting "Allow importing db modules" is on (off by default).
 
-        Baking isn't possible in the built app.
+        Baked files are kept in sync with the database automatically, so they never need re-baking by hand.
+        - **Items:** whenever a baked item is saved, renamed or moved in the app, its YAML file is rewritten, and a rename removes the old file. Items that aren't baked have no YAML file and are left alone.
+        - **Modules:** new modules are baked as soon as they're created from within the application. Whenever a baked module is saved or renamed in the app, its `.py` file is rewritten, and a rename removes the old file.
 
-        Block Maps are different: they write a block's output to a file, such as `docs/*.md` or `CLAUDE.md`.
+        ## Live modification
+
+
+        ## Features
+
+        `features.yaml` at the project root describes the app's features as a nested mapping by name, each with an optional `desc`. Each plugin keeps its own in its folder. Tests mark the steps testing a feature with `with ui.feature('GUI/Pages/System'):`, and an Application project's Features tab shows and edits them all.
+
+        Renaming or moving a feature rewrites its `ui.feature('...')` paths in `tests/`. The Tests tab groups steps by feature and flags paths that aren't features, and Add Test only offers features without a test.
 
         ## {{ plugins }}
         ## {{ workflows }}

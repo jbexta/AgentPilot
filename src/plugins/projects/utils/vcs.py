@@ -1,6 +1,7 @@
 import asyncio
 import os
 import shutil
+import tempfile
 from pathlib import Path
 
 from plugins.projects.utils import github
@@ -19,11 +20,11 @@ def github_auth_args():
     ]
 
 
-async def git(cwd, *args, auth=False, ok_codes=(0,), input=None):
+async def git(cwd, *args, auth=False, ok_codes=(0,), input=None, env=None):
     """Run a git command in `cwd` and return its stdout, raise on failure.
     With `auth`, the GitHub sign-in is given to git for github.com.
-    `input` is a str written to its stdin."""
-    env = {**os.environ, 'GIT_TERMINAL_PROMPT': '0'}
+    `input` is a str written to its stdin, `env` extra variables."""
+    env = {**os.environ, 'GIT_TERMINAL_PROMPT': '0', **(env or {})}
     config = []
     token = await github.get_token() if auth else None
     if token:
@@ -76,9 +77,11 @@ async def init(path):
     await git(path, 'init')
 
 
-async def status(root):
-    """Map each changed path, relative to `root`, to its porcelain XY code."""
-    output = await git(root, 'status', '--porcelain=v1', '-z')
+async def status(root, ignored=False):
+    """Map each changed path, relative to `root`, to its porcelain XY code.
+    With `ignored`, gitignored paths are included as '!!'."""
+    output = await git(
+        root, 'status', '--porcelain=v1', '-z', *(['--ignored=matching'] if ignored else []))
     entries = {}
     parts = iter(output.split('\0'))
     for part in parts:
@@ -114,6 +117,24 @@ async def stage(root, paths):
 
 async def unstage(root, paths):
     await git(root, 'reset', '-q', '--', *map(str, paths))
+
+
+async def untrack(root, paths):
+    """Remove `paths` from the index, keeping them on disk."""
+    await git(root, 'rm', '-r', '-q', '--cached', '--ignore-unmatch', '--', *map(str, paths))
+
+
+async def add_to_gitignore(root, paths):
+    """Append a rule for each of `paths` to the repo's root .gitignore."""
+    gitignore = Path(root) / '.gitignore'
+    text = gitignore.read_text() if gitignore.exists() else ''
+    lines = set(text.splitlines())
+    rules = [rule for rule in (
+        '/' + rel_path(root, path) + '/' * Path(path).is_dir() for path in paths
+    ) if rule not in lines]
+    if rules:
+        with gitignore.open('a') as f:
+            f.write(('\n' if text and not text.endswith('\n') else '') + '\n'.join(rules) + '\n')
 
 
 async def stage_all(root):
@@ -227,6 +248,30 @@ async def has_commits(root):
     except RuntimeError:
         return False
     return True
+
+
+async def head(root):
+    return (await git(root, 'rev-parse', 'HEAD')).strip()
+
+
+async def tree(root, commit):
+    return (await git(root, 'rev-parse', f'{commit}^{{tree}}')).strip()
+
+
+async def snapshot(root):
+    """Commit the working tree, untracked files included, without touching
+    the branch or the index."""
+    index = (await git(
+        root, 'rev-parse', '--path-format=absolute', '--git-path', 'index',
+    )).strip()
+    with tempfile.TemporaryDirectory() as tmp:
+        env = {'GIT_INDEX_FILE': os.path.join(tmp, 'index')}
+        shutil.copy(index, env['GIT_INDEX_FILE'])
+        await git(root, 'add', '-A', env=env)
+        tree_sha = (await git(root, 'write-tree', env=env)).strip()
+    return (await git(
+        root, 'commit-tree', tree_sha, '-p', 'HEAD', '-m', 'Snapshot',
+    )).strip()
 
 
 def state(entries, rel, is_dir):

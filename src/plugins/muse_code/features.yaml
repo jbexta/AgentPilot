@@ -1,0 +1,7 @@
+desc: Runs Meta Muse Code as a coding agent member over ACP with `muse acp`.
+Muse Code member:
+  desc: A coding agent member that runs Muse Code in a working dir, with its experimental
+    ACP mode switched on.
+Muse Code settings:
+  desc: The settings of a Muse Code member, like Codex's, with only the system
+    message on its Messages tab.

@@ -1,5 +1,3 @@
-from typing import Dict, Any, Union
-
 from plugins.workflows.members import Member
 from utils.helpers import set_module_type
 import asyncio
@@ -21,10 +19,7 @@ class Wait(Member):
             },
         }
 
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
-    
-    async def run(self):
+    async def receive(self):
         duration = self.config.get('duration', 1)
         unit = self.config.get('unit', 'seconds')
         # Convert to seconds if needed
@@ -36,7 +31,8 @@ class Wait(Member):
         print(f'Waiting for {duration} {unit}')
         await asyncio.sleep(duration)
         print(f'Waited for {duration} {unit}')
-        self.workflow.save_message('sys', f'Waited for {duration} {unit}', self.full_member_id())
-        yield 'SYS', 'SKIP'
+        content = f'Waited for {duration} {unit}'
+        yield 'sys', content
+        self.save_output('sys', content)
 
     # async def run(self):

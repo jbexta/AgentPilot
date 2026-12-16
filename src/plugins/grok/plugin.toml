@@ -1,0 +1,5 @@
+[plugin]
+name = "grok"
+version = "0.1.0"
+description = "xAI Grok Build agent member, run over ACP with grok agent stdio."
+requires = ["workflows"]

@@ -44,7 +44,7 @@
     "Effort": "労力",
     "Max budget": "最大予算",
     "Stop the turn once it costs this many USD.": "コストがこの USD 額に達したらターンを停止します。",
-    "Force subscription login": "サブスクリプションでのログインを強制",
+    "Use subscription login": "サブスクリプションでのログインを強制",
     "Ignore API keys and bill your own Claude subscription login instead.": "API キーを無視し、代わりに自分の Claude サブスクリプションに請求します。",
     "Verbatim prompts": "プロンプトをそのまま送信",
     "Send prompts as written: no @path file expansion or slash commands.": "プロンプトを書かれたとおりに送信します: @パスのファイル展開やスラッシュコマンドは行いません。",

@@ -44,7 +44,7 @@
     "Effort": "Pingutus",
     "Max budget": "Maks. eelarve",
     "Stop the turn once it costs this many USD.": "Peata käik, kui selle hind jõuab nii mitme USD-ni.",
-    "Force subscription login": "Sunni tellimusega sisselogimist",
+    "Use subscription login": "Sunni tellimusega sisselogimist",
     "Ignore API keys and bill your own Claude subscription login instead.": "Ignoreeri API-võtmeid ja arvelda selle asemel oma Claude'i tellimuse kaudu.",
     "Verbatim prompts": "Sõnasõnalised viibad",
     "Send prompts as written: no @path file expansion or slash commands.": "Saada viibad nii, nagu need on kirjutatud: ilma @tee failide laiendamise ja kaldkriipsukäsklusteta.",

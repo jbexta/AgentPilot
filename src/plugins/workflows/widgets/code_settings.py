@@ -38,10 +38,11 @@ class CodeSettings(ConfigFields):
                 'text': '',
                 'key': 'environment',
                 'type': 'combo',
-                'table_name': 'environments',
+                'query': "SELECT 'Default', '' "
+                         "UNION ALL SELECT name, id FROM environments",
                 'fetch_keys': ('name', 'id',),
                 'width': 90,
-                'default': 'Local',
+                'default': '',
                 'row_key': 0,
             },
             # {

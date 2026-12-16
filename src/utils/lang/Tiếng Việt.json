@@ -44,7 +44,7 @@
     "Effort": "Mức nỗ lực",
     "Max budget": "Ngân sách tối đa",
     "Stop the turn once it costs this many USD.": "Dừng lượt khi chi phí đạt số USD này.",
-    "Force subscription login": "Bắt buộc đăng nhập bằng gói đăng ký",
+    "Use subscription login": "Bắt buộc đăng nhập bằng gói đăng ký",
     "Ignore API keys and bill your own Claude subscription login instead.": "Bỏ qua khóa API và tính phí vào gói đăng ký Claude của chính bạn.",
     "Verbatim prompts": "Prompt nguyên văn",
     "Send prompts as written: no @path file expansion or slash commands.": "Gửi prompt đúng như đã viết: không mở rộng tệp @đường_dẫn hay lệnh gạch chéo.",

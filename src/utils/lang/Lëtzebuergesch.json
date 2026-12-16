@@ -44,7 +44,7 @@
     "Effort": "Effort",
     "Max budget": "Max. Budget",
     "Stop the turn once it costs this many USD.": "D'Ronn stoppen, soubal se sou vill USD kascht.",
-    "Force subscription login": "Abo-Login erzwéngen",
+    "Use subscription login": "Abo-Login erzwéngen",
     "Ignore API keys and bill your own Claude subscription login instead.": "API-Schlësselen ignoréieren an amplaz däin eegent Claude-Abonnement verrechnen.",
     "Verbatim prompts": "Wuertwiertlech Prompts",
     "Send prompts as written: no @path file expansion or slash commands.": "Prompts esou schécken wéi geschriwwen: keng @Pad-Dateierweiderung a keng Slash-Befeeler.",

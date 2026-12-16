@@ -1,12 +1,11 @@
 import re
 
-from PySide6.QtCore import QEvent, QRect, QTimer
-from PySide6.QtGui import Qt, QKeySequence, QTextCursor, QPainter, QFontDatabase
-from PySide6.QtWidgets import QLineEdit, QWidget, QPlainTextEdit, QApplication, QSizePolicy, QCompleter, QListWidget, QVBoxLayout
+from PySide6.QtCore import QRect, QTimer
+from PySide6.QtGui import Qt, QTextCursor, QPainter, QFontDatabase
+from PySide6.QtWidgets import QLineEdit, QWidget, QPlainTextEdit, QApplication, QSizePolicy, QListWidget
 
 from gui import system
-from gui.highlighters.xml import XMLHighlighter
-from gui.gui_utils.text_enhancer_button import TextEnhancerButton  # XML used dynamically
+from gui.gui_utils.custom_menu import CustomMenu
 from gui.gui_utils.icon_button import IconButton
 from gui.gui_utils.text_editor_window import TextEditorWindow
 from gui.gui_utils.layouts import CVBoxLayout
@@ -32,10 +31,10 @@ class Text(QWidget):
         monospaced (bool, optional): Use a monospaced font.
         transparent (bool, optional): If True, background is transparent.
         stretch_y (bool, optional): If True, widget stretches vertically.
-        placeholder_text (str, optional): Placeholder text to display when empty.
+        placeholder (str, optional): Placeholder text to display when empty.
         wrap_text (bool, optional): If True, enables line wrapping (multi-line only).
         fold_mode (str, optional): Folding mode for multi-line editor ('xml' or 'python').
-        enhancement_key (str, optional): Key for enabling text enhancement features.
+        generate_text (bool, optional): Add Generate / Modify text to the right-click menu (multi-line only).
 
     Methods:
         get_value(): Returns the current text value.
@@ -92,7 +91,7 @@ class Text(QWidget):
         },
         {
             'text': 'Placeholder text',
-            'key': 'f_placeholder_text',
+            'key': 'f_placeholder',
             'type': str,
             'default': None,
         },
@@ -110,8 +109,6 @@ class Text(QWidget):
         self.parent = parent
         width = kwargs.get('width', None)
         num_lines = kwargs.get('num_lines', 1)
-        default_value = kwargs.get('default', '')
-        param_width = kwargs.get('width', None)
         text_size = kwargs.get('text_size', None)
         text_align = kwargs.get('text_alignment', Qt.AlignLeft)  # only supported for single line
         highlighter = kwargs.get('highlighter', None)
@@ -121,7 +118,7 @@ class Text(QWidget):
         transparent = kwargs.get('transparent', False)
         stretch_x = kwargs.get('stretch_x', False)
         stretch_y = kwargs.get('stretch_y', False)
-        placeholder_text = kwargs.get('placeholder_text', None)
+        placeholder_text = kwargs.get('placeholder', None)
         wrap_text = kwargs.get('wrap_text', False)
         format_blocks = kwargs.get('format_blocks', True)
 
@@ -130,11 +127,10 @@ class Text(QWidget):
         
         if num_lines > 1:
             fold_mode = kwargs.get('fold_mode', 'xml')
-            enhancement_key = kwargs.get('enhancement_key', None)
             self.widget = CTextEdit(
-                parent=self, 
-                fold_mode=fold_mode, 
-                enhancement_key=enhancement_key,
+                parent=self,
+                fold_mode=fold_mode,
+                generate_text=kwargs.get('generate_text', False),
                 wrap_text=wrap_text,
                 format_blocks=format_blocks,
             )
@@ -226,10 +222,11 @@ class Text(QWidget):
 
 
 class CTextEdit(QPlainTextEdit):
-    def __init__(self, parent=None, fold_mode='xml', enhancement_key=None, wrap_text=False, format_blocks=True):
+    def __init__(self, parent=None, fold_mode='xml', generate_text=False, wrap_text=False, format_blocks=True):
         super().__init__(parent)
         self.parent = parent
         self.text_editor = None
+        self.generate_text = generate_text
         self.setTabStopDistance(40)
         self.format_blocks = format_blocks
         
@@ -242,17 +239,11 @@ class CTextEdit(QPlainTextEdit):
         # Block suggestion popup
         self.popup_widget = None
         if self.format_blocks:
-            # Create popup widget
-            self.popup_widget = self.BlockSuggestionPopup(self)
             # Note: textChanged is already connected to parent.update_config in Text.__init__
             # We add our handler as an additional connection - both will be called
             self.textChanged.connect(self.on_text_changed)
             self.cursorPositionChanged.connect(self.on_cursor_changed)
 
-        if enhancement_key:
-            self.wand_button = TextEnhancerButton(self, self, key=enhancement_key)
-            self.wand_button.hide()
-        
         # if wrap_text:
         #     self.setLineWrapMode(QPlainTextEdit.WidgetWidth)
         #     self.setLineWrapColumnOrWidth(10000)
@@ -344,9 +335,22 @@ class CTextEdit(QPlainTextEdit):
         y = edit_rect.bottom() - button_height - 2
         self.expand_button.move(x, y)
 
-        # position wand button just above expand button
-        if hasattr(self, 'wand_button'):
-            self.wand_button.move(x, y - button_height)
+    def contextMenuEvent(self, event):
+        if not self.generate_text or self.isReadOnly():
+            super().contextMenuEvent(event)
+            return
+
+        from plugins.workflows.widgets.text_generate_popup import TextGeneratePopup
+        CustomMenu(schema=[
+            {
+                'type': 'create_standard',
+                'widget': self,
+            },
+            {
+                'text': 'Modify text' if self.textCursor().hasSelection() else 'Generate text',
+                'target': lambda: TextGeneratePopup(self, 'A text field in the app').show(),
+            },
+        ]).show_popup_menu(parent=self)
 
     def on_button_clicked(self):
         # check if the window is already open where parent is self
@@ -377,14 +381,10 @@ class CTextEdit(QPlainTextEdit):
 
     def enterEvent(self, event):
         self.expand_button.show()
-        if hasattr(self, 'wand_button'):
-            self.wand_button.show()
         super().enterEvent(event)
 
     def leaveEvent(self, event):
         self.expand_button.hide()
-        if hasattr(self, 'wand_button'):
-            self.wand_button.hide()
         super().leaveEvent(event)
 
     def paintEvent(self, event):
@@ -478,8 +478,8 @@ class CTextEdit(QPlainTextEdit):
     def show_block_suggestions(self):
         """Show the block suggestion popup."""
         if self.popup_widget is None:
-            return
-        
+            self.popup_widget = self.BlockSuggestionPopup(self)
+
         # Position popup near cursor
         cursor = self.textCursor()
         cursor_rect = self.cursorRect(cursor)
@@ -894,11 +894,7 @@ class CTextEdit(QPlainTextEdit):
             if last_open != -1 and next_close != -1:
                 # Replace the content between {{ and }}
                 start_content = last_open + 2  # After {{
-                end_content = position + next_close  # Before }}
-                
-                # Get current content to see if we should replace or append
-                current_content = text[start_content:position].strip()
-                
+
                 # Position cursor at start of content area
                 new_cursor = self.parent_editor.textCursor()
                 new_cursor.setPosition(start_content)

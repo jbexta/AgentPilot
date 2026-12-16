@@ -1,18 +1,21 @@
+import difflib
 import os
 from functools import partial
 from pathlib import Path
 
 import qasync
-from PySide6.QtCore import QUrl
-from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QMessageBox
+from PySide6.QtCore import Qt, QUrl
+from PySide6.QtGui import QDesktopServices, QFontDatabase
+from PySide6.QtWidgets import QDialog, QMessageBox, QPlainTextEdit
 
 from gui import system
+from gui.gui_utils.layouts import CVBoxLayout
 from gui.widgets.config_fields import ConfigFields
-from plugins.workflows.utils.acp import acp_agent_classes
+from plugins.workflows.members.base import acp_members
 from plugins.workflows.utils.workflows import blocks_instant_runnable
 from utils.helpers import (
-    block_signals, display_message, display_message_box, set_module_type)
+    block_signals, display_message, display_message_box, llm_tool,
+    set_module_type)
 
 EXPENSIVE_MSG = ("Auto-write is off: the template uses a block that can't "
                  'be instantly run. Click Write to render it.')
@@ -48,7 +51,7 @@ class AgentContext(ConfigFields):
         self.suspended = False
         self.cheap = self.last_cheap = True
 
-        agents = acp_agent_classes()
+        agents = list(acp_members().values())
         names = dict.fromkeys(n for a in agents for n in a.context_files)
         self.files = {n.replace('.', '_').lower(): n for n in names}
         self.subdirs = {
@@ -81,7 +84,8 @@ class AgentContext(ConfigFields):
         self.schema += [
             {**row, 'type': 'stretch'},
             {**row, 'text': 'Auto-write', 'key': 'auto_write',
-             'default': True},
+             'default': True,
+             'visibility_predicate': lambda: not self.suspended},
             {**row, 'text': 'Write', 'key': 'write_btn', 'type': 'button',
              'target': lambda: self.write_files(notify=True),
              'label_position': None,
@@ -163,6 +167,15 @@ class AgentContext(ConfigFields):
         self.refresh_visibility()
 
         if warnings:
+            base, base_name = ((first_text, str(first.relative_to(directory)))
+                               if template is None else
+                               (self.rendered_wgt.get_value(), 'app'))
+            diff = ''.join(
+                line for files in found.values() for f in files
+                for line in difflib.unified_diff(
+                    base.splitlines(True),
+                    f.read_text('utf-8').splitlines(True),
+                    base_name, str(f.relative_to(directory))))
             display_message_box(
                 icon=QMessageBox.Warning,
                 title='Context file conflict',
@@ -170,7 +183,21 @@ class AgentContext(ConfigFields):
                      + '\n\nAuto-write is paused. Click Write to overwrite '
                        'the first copy of each checked file with the text '
                        'shown.',
+                custom_buttons=diff and [
+                    ('Show diff', lambda: self.show_diff(diff))],
             )
+
+    def show_diff(self, diff):
+        dialog = QDialog(self)
+        dialog.setAttribute(Qt.WA_DeleteOnClose)
+        dialog.setWindowFlags(dialog.windowFlags() | Qt.WindowStaysOnTopHint)
+        dialog.setWindowTitle('Context file diff')
+        dialog.resize(800, 600)
+        view = QPlainTextEdit(diff, dialog)
+        view.setReadOnly(True)
+        view.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
+        CVBoxLayout(dialog).addWidget(view)
+        dialog.show()
 
     def update_config(self):
         newly_checked = False
@@ -205,6 +232,11 @@ class AgentContext(ConfigFields):
             self.write_files()
         super().update_config()
 
+    @llm_tool(
+        name='write',
+        description='Render the text into the checked context files',
+        params={},
+    )
     @qasync.asyncSlot()
     async def write_files(self, notify=False):
         """Render the template into the checked files, then save it.

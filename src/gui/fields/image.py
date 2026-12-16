@@ -58,6 +58,30 @@ class Image(QLabel):
     clicked = Signal()
     avatarChanged = Signal()
 
+    option_schema = [
+        {
+            'text': 'Diameter',
+            'key': 'f_diameter',
+            'type': int,
+            'minimum': 10,
+            'maximum': 999,
+            'step': 5,
+            'default': 50,
+        },
+        {
+            'text': 'Circular',
+            'key': 'f_circular',
+            'type': bool,
+            'default': True,
+        },
+        {
+            'text': 'Border',
+            'key': 'f_border',
+            'type': bool,
+            'default': True,
+        },
+    ]
+
     def __init__(self, parent=None, **kwargs):
         super().__init__(parent)
         self.avatar_path = None
@@ -65,16 +89,20 @@ class Image(QLabel):
         self.setCursor(Qt.PointingHandCursor)
         self.diameter = kwargs.get('diameter', 50)
         self.circular = kwargs.get('circular', True)
-        border = kwargs.get('border', True)
-        from gui.style import TEXT_COLOR
-        border_ss = f"border: 1px dashed {TEXT_COLOR};" if border else ""
+        self.border = kwargs.get('border', True)
+        self.apply_stylesheet()
+        self.setFixedSize(self.diameter, self.diameter)
+        self.clicked.connect(self.change_avatar)
+        self.avatarChanged.connect(parent.update_config)
+
+    def apply_stylesheet(self):
+        from gui.gui_utils.style import TEXT_COLOR
+        border_ss = f"border: 1px dashed {TEXT_COLOR};" if self.border else ""
         radius = int(self.diameter / 2) if self.circular else 0
         circular_ss = f"border-radius: {str(radius)}px;"
         self.setStyleSheet(
             f"{border_ss} {circular_ss} background-color: transparent;")
-        self.setFixedSize(self.diameter, self.diameter)
-        self.clicked.connect(self.change_avatar)
-        self.avatarChanged.connect(parent.update_config)
+        self.setPixmap(path_to_pixmap(self.avatar_path, diameter=self.diameter, circular=self.circular))
 
     def get_value(self):
         return self.avatar_path
@@ -135,6 +163,6 @@ class Image(QLabel):
         painter.setCompositionMode(QPainter.CompositionMode_Source)
         painter.drawPixmap(0, 0, self.pixmap())
         painter.setCompositionMode(QPainter.CompositionMode_DestinationOver)
-        from gui.style import PRIMARY_COLOR
+        from gui.gui_utils.style import PRIMARY_COLOR
         painter.fillRect(self.rect(), QColor(PRIMARY_COLOR))
         painter.end()

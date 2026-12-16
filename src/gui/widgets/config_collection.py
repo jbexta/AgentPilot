@@ -1,15 +1,13 @@
-import json
-
 from PySide6.QtWidgets import QMessageBox
 from typing_extensions import override
 
 from gui import system
 
 
-from gui.gui_utils.helpers import Attention, find_main, save_table_config
+from gui.gui_utils.helpers import Attention, find_main
 from gui.widgets.config_widget import ConfigWidget
 from utils import sql
-from utils.helpers import display_message, display_message_box, convert_to_safe_case, format_llm_tools, get_text, readable_class_name, set_module_type
+from utils.helpers import display_message_box, format_llm_tools, llm_tool, readable_class_name, set_module_type
 
 
 @set_module_type('Widgets')
@@ -37,7 +35,23 @@ class ConfigCollection(ConfigWidget):
     @override
     def update_attention(self):
         """Dot every page needing attention, except the current one."""
-        current = self.content.currentWidget()
+        try:  # TEMP-DIAG
+            current = self.content.currentWidget()
+        except RuntimeError:
+            import inspect, shiboken6
+            for fi in inspect.stack()[:6]:
+                s = fi.frame.f_locals.get('self')
+                if s is None:
+                    continue
+                valid = shiboken6.isValid(s)
+                qp = s.parentWidget() if valid else None
+                print('TEMP-DIAG', fi.function, type(s).__qualname__, hex(id(s)), 'valid', valid,
+                      'qt_parent', type(qp).__qualname__ if qp is not None else None,
+                      'qt_parent_is_py_parent', qp is getattr(s, 'parent', None),
+                      'py_parent', type(getattr(s, 'parent', None)).__qualname__,
+                      'window', type(s.window()).__qualname__ if valid else None,
+                      'visible', s.isVisible() if valid else None, flush=True)
+            raise
         for page_name, page in self.pages.items():
             show = page is not current and hasattr(page, 'attention')
             self.set_page_attention(page_name, page.attention() if show else Attention.NONE)
@@ -45,6 +59,12 @@ class ConfigCollection(ConfigWidget):
 
     def set_page_attention(self, page_name, state):
         pass
+
+    @llm_tool(name='switch_page', description='Switch to the page with the given name')
+    def switch_page(self, page_name: str):
+        if page_name not in self.pages:
+            raise ValueError(f'No page named {page_name!r}, the pages are: {", ".join(self.pages)}')
+        self.goto_page(page_name)
 
     @override
     def get_agent_visualisation(self, refs):
@@ -75,6 +95,7 @@ class ConfigCollection(ConfigWidget):
     def get_config(self):
         config = {}
         format_block_keys = []
+        unbuilt_config = {}
         for page_name, page in self.pages.items():
             if hasattr(self.content, 'tabBar'):
                 is_vis = self.content.tabBar().isTabVisible(self.content.indexOf(page))
@@ -93,60 +114,25 @@ class ConfigCollection(ConfigWidget):
             ):
                 continue
 
-            page_config = page.get_config()
-            fbk = page_config.pop('_format_block_keys', [])
-            format_block_keys.extend(fbk)
-            config.update(page_config)
+            # An unbuilt page has no fields to read, so it keeps the config it
+            # loaded, without overriding pages that have fields
+            unbuilt = page in getattr(self, 'unbuilt_pages', ())
+            page_config = dict(page.config) if unbuilt else page.get_config()
+            format_block_keys.extend(page_config.pop('_format_block_keys', []))
+            (unbuilt_config if unbuilt else config).update(page_config)
+
+        config = {**unbuilt_config, **config}
 
         if format_block_keys:
-            config['_format_block_keys'] = format_block_keys
+            # Entries can be lists, so dedupe by equality rather than a set
+            config['_format_block_keys'] = [
+                key for i, key in enumerate(format_block_keys)
+                if key not in format_block_keys[:i]
+            ]
         return config
 
-    @staticmethod
-    def _write_module_data(module_id, new_class):
-        """Update ``modules.config.data`` for the edited module.
-
-        Routes through :func:`save_table_config` so the shared autobake
-        hook fires (matches what happens when module source is edited
-        via PageEditor).
-        """
-        config = sql.get_scalar(
-            "SELECT config FROM modules WHERE id = ?",
-            (module_id,), load_json=True,
-        ) or {}
-        config['data'] = new_class
-        save_table_config(
-            table_name='modules',
-            item_id=module_id,
-            value=json.dumps(config),
-        )
-
     def add_page(self):  # todo dedupe
-        result = self.get_edit_bar()
-        edit_bar, page_editor = result if result else (None, None)
-        if not edit_bar:
-            return
-
-        new_page_name, ok = get_text(self, "Enter name", "Enter a name for the new page:")
-        if not ok:
-            return
-
-        # safe_name = convert_to_safe_case(new_page_name)
-        if new_page_name in self.pages:
-            display_message(
-                f"A page named '{new_page_name}' already exists.",
-                title="Page Exists",
-                icon=QMessageBox.Warning,
-            )
-            return
-
-        from gui.builder import modify_class_add_page
-        new_class = modify_class_add_page(edit_bar.editing_module_id, edit_bar.class_map, new_page_name)
-        if new_class:
-            self._write_module_data(edit_bar.editing_module_id, new_class)
-            system.manager.load()  # _manager('modules')
-            page_editor.load()
-            page_editor.config_widget.widgets[0].reimport()
+        pass
 
     def delete_page(self, page_name):
         retval = display_message_box(
@@ -158,28 +144,14 @@ class ConfigCollection(ConfigWidget):
         if retval != QMessageBox.Yes:
             return
 
-        result = self.get_edit_bar()
-        edit_bar, page_editor = result if result else (None, None)
-        if edit_bar:
-            safe_name = convert_to_safe_case(page_name)
-            from gui.builder import modify_class_delete_page
-            new_class = modify_class_delete_page(edit_bar.editing_module_id, edit_bar.class_map, safe_name)
-            if new_class:
-                self._write_module_data(edit_bar.editing_module_id, new_class)
-                system.manager.load()
-                page_editor.load()
-                page_editor.config_widget.widgets[0].reimport()
-                self.pages.pop(page_name, None)
-                self.build_schema()
-        else:
-            module_id = sql.get_scalar(
-                "SELECT id FROM modules WHERE name = ?", (page_name,)
-            )
-            if not module_id:
-                return
-            system.manager.modules.delete(module_id)
-            self.pages.pop(page_name, None)
-            self.build_schema()
+        module_id = sql.get_scalar(
+            "SELECT id FROM modules WHERE name = ?", (page_name,)
+        )
+        if not module_id:
+            return
+        system.manager.modules.delete(module_id)
+        self.pages.pop(page_name, None)
+        self.build_schema()
 
     def edit_page(self, page_name):
         # from gui.pages.modules import PageEditor

@@ -1,0 +1,10 @@
+desc: Renders A2UI v1.0 (agent-to-user interface) messages as native widgets.
+A2UI bubble:
+  desc: A message with the `a2ui` role holds A2UI messages, as a JSON list or
+    JSONL, and shows each surface they build with the basic catalog.
+  data binding:
+    desc: Inputs write to the surface's data model as the user edits them, and
+      every bound value, check and template list updates with it.
+  checks:
+    desc: An input shows its first failing check once edited, and a Button with
+      failing checks is disabled.

@@ -1,4 +1,5 @@
 import ast
+import json
 import sys
 
 from PySide6.QtWidgets import *
@@ -6,11 +7,11 @@ from PySide6.QtCore import QEvent, QPoint, QTimer
 from PySide6.QtGui import Qt
 from typing_extensions import override
 
-from gui.gui_utils.helpers import Attention
+from gui.gui_utils.helpers import Attention, save_table_config
 from gui.gui_utils.icon_button import IconButton
 from gui.gui_utils.layouts import CVBoxLayout, CHBoxLayout
 from gui.widgets.config_widget import ConfigWidget
-from utils import sql
+from utils import module_cipher, sql
 from utils.helpers import display_message, format_llm_tools, set_module_type
 
 
@@ -164,9 +165,15 @@ class ConfigJoined(ConfigWidget):
 
             if virtual:
                 module.__loader__.source_code = source
-            else:
-                with open(module.__file__, 'w', encoding='utf-8') as f:
-                    f.write(source)
+                for row_id, uuid, config in sql.get_results(
+                        "SELECT id, uuid, config FROM modules WHERE name = ? AND baked = 0",
+                        (module_name.rsplit('.', 1)[-1],)):
+                    config = module_cipher.decrypt_config(json.loads(config), uuid)
+                    if config['data'] == old:
+                        save_table_config('modules', row_id, json.dumps({**config, 'data': source}))
+                return
+            with open(module.__file__, 'w', encoding='utf-8') as f:
+                f.write(source)
             sql.execute(
                 "UPDATE modules SET config = json_set(config, '$.data', ?) WHERE json_extract(config, '$.data') = ?",
                 (source, old),

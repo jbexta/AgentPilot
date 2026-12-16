@@ -3,6 +3,7 @@ from PySide6.QtWidgets import QMessageBox
 from gui.widgets.config_fields import ConfigFields
 from gui.widgets.config_joined import ConfigJoined
 from gui.widgets.config_json_tree import ConfigJsonTree
+from plugins.workflows.members.flow.decision import get_branches
 from utils.helpers import display_message #
 
 
@@ -34,7 +35,7 @@ class InputSettings(ConfigJoined):
                 )
                 conf['looper'] = True
                 self.parent.inputs_in_view[self.input_key].config = conf
-                self.widgets[0].widgets[0].looper.setChecked(True)
+                self.widgets[0].widgets[0].looper_wgt.setChecked(True)
                 return
 
         self.parent.inputs_in_view[self.input_key].config = conf
@@ -53,10 +54,7 @@ class InputSettings(ConfigJoined):
                     'text': 'Branch',
                     'type': ('True', 'False'),
                     'default': 'True',
-                    'visibility_predicate': lambda fields: (
-                        fields.parent.parent.members_in_view[fields.parent.input_key[0]]
-                        .member_config.get('_TYPE') == 'condition'
-                    ),
+                    'visibility_predicate': lambda fields: bool(fields.schema[0]['type']),
                 },
                 {
                     'text': 'Conditional',
@@ -77,6 +75,12 @@ class InputSettings(ConfigJoined):
                 },
             ]
 
+        def build_schema(self):
+            branches = get_branches(self.parent.parent.members_in_view[self.parent.input_key[0]].member_config)
+            self.schema[0]['type'] = branches
+            self.schema[0]['default'] = branches[0] if branches else None
+            super().build_schema()
+
     class InputFields(ConfigJoined):
         def __init__(self, parent):
             super().__init__(parent, add_stretch_to_end=True)
@@ -90,7 +94,8 @@ class InputSettings(ConfigJoined):
                 super().__init__(parent)
                 self.schema = [
                     {
-                        'text': 'Looper',
+                        'text': 'Loop',
+                        'key': 'looper',
                         'type': bool,
                         'row_key': 0,
                         'default': False,

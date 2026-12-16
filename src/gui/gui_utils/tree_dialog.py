@@ -25,7 +25,6 @@ class TreeDialog(QDialog):
         if self.list_type in ('agent', 'tool', 'module'):
             self.list_type = self.list_type.upper()
         self.callback = kwargs.get('callback', None)
-        multiselect = kwargs.get('multiselect', False)
         show_blank = kwargs.get('show_blank', False)
 
         layout = QVBoxLayout(self)
@@ -37,7 +36,6 @@ class TreeDialog(QDialog):
         # todo refactor
         if self.list_type == 'AGENT':  # or self.list_type == 'CONTACT':
             def_avatar = ':/resources/icon-agent-solid.png'  # if self.list_type == 'AGENT' else ':/resources/icon-user.png'
-            col_name_list = ['name', 'id', 'config']
             empty_member_label = 'Empty agent'  # if self.list_type == 'AGENT' else 'You'
             folder_key = 'agents'  # if self.list_type == 'AGENT' else 'users'
             query = f"""
@@ -59,7 +57,6 @@ class TreeDialog(QDialog):
                 ORDER BY id DESC"""
         elif self.list_type == 'live_agent':
             def_avatar = ':/resources/icon-mic-member.png'
-            col_name_list = ['name', 'id', 'config']
             empty_member_label = 'Empty live agent'
             folder_key = 'agents'
             # saved agents that are, or contain, a live agent member
@@ -74,7 +71,6 @@ class TreeDialog(QDialog):
                 ORDER BY id DESC"""
         elif self.list_type == 'TOOL':
             def_avatar = ':/resources/icon-tool.png'
-            col_name_list = ['name', 'id', 'config']
             empty_member_label = None
             folder_key = 'tools'
             query = """
@@ -88,7 +84,6 @@ class TreeDialog(QDialog):
 
         elif self.list_type == 'MODULE':
             def_avatar = ':/resources/icon-jigsaw-solid.png'
-            col_name_list = ['name', 'id', 'config']
             empty_member_label = None
             folder_key = 'modules'
             query = """
@@ -118,7 +113,6 @@ class TreeDialog(QDialog):
 
         elif self.list_type == 'text':
             def_avatar = ':/resources/icon-blocks.png'
-            col_name_list = ['block', 'id', 'config']
             empty_member_label = 'Empty text block'
             folder_key = 'blocks'
             query = f"""
@@ -135,7 +129,6 @@ class TreeDialog(QDialog):
 
         elif self.list_type == 'prompt':
             def_avatar = ':/resources/icon-brain.png'
-            col_name_list = ['block', 'id', 'config']
             empty_member_label = 'Empty prompt block'
             folder_key = 'blocks'
             # extract members[0] of workflow `block_type` when `members` is not null
@@ -153,7 +146,6 @@ class TreeDialog(QDialog):
 
         elif self.list_type == 'code':
             def_avatar = ':/resources/icon-code.png'
-            col_name_list = ['block', 'id', 'config']
             empty_member_label = 'Empty code block'
             folder_key = 'blocks'
             query = f"""
@@ -257,13 +249,6 @@ class TreeDialog(QDialog):
 
         if self.callback:
             self.tree_widget.itemDoubleClicked.connect(self.itemSelected)
-
-    class TreeWidget(BaseTreeWidget):
-        def __init__(self, *args, **kwargs):
-            super().__init__(*args, **kwargs)
-
-        def load(self, data, **kwargs):
-            super().load(data, **kwargs)
 
     def open(self):
         self.exec()

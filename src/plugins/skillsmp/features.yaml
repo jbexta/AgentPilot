@@ -1,0 +1,29 @@
+desc: Browse the SkillsMP directory of agent skills from public GitHub repositories,
+  and install one after reviewing every file.
+Browse dialog:
+  desc: Opened by 'Browse SkillsMP' on the Skills page and a project's Skills tab.
+    A warning that the skills are unreviewed and may be malicious is always shown.
+  search:
+    desc: Searches once typing pauses, sorted by most stars or recently updated,
+      showing each skill's name, author, stars and description.
+    more results:
+      desc: Scrolling to the end loads the next page.
+    failure:
+      desc: A failed search shows the error.
+  review:
+    desc: Review, or double-clicking a result, downloads the skill's folder from
+      GitHub, pinned to its current commit, and shows its source and every file.
+    limits:
+      desc: Skills with more than 50 files, over 2 MB or without a SKILL.md are refused.
+    risks:
+      desc: Lists scripts, binary files, network calls, encoded blobs, credential
+        mentions, prompt injection phrasing and hidden characters, and marks the
+        files they're in.
+    back:
+      desc: Back returns to the search results.
+  install:
+    desc: Install is enabled once every file has been opened and the user confirms
+      they trust the author. It saves the files as a skill of the chosen agent, in
+      the scope of the tree it was opened from, recording the source and commit.
+    name taken:
+      desc: Refuses a skill whose name the agent already has.

@@ -4,6 +4,16 @@ from utils.helpers import block_signals, get_text
 
 
 class ModuleComboBox(BaseCombo):
+    option_schema = BaseCombo.option_schema + [
+        {
+            'text': 'Module type',
+            'key': 'f_module_type',
+            'type': str,
+            'default': '',
+            'tooltip': 'Only list modules of this type, e.g. Members',
+        },
+    ]
+
     def __init__(self, *args, **kwargs):
         self.first_item = kwargs.pop('first_item', None)
         self.module_type = kwargs.pop('module_type', None)

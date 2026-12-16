@@ -15,8 +15,12 @@ if [[ -f .env ]]; then
     set +a
 fi
 
-# Look for an existing Poetry virtualenv.
-VENV_PATH="$(poetry env info --path 2>/dev/null || true)"
+# Use the in-project virtualenv if there is one, otherwise the Poetry one.
+# if [[ -d .venv-core ]]; then
+#     VENV_PATH="$PWD/.venv-core"
+# else
+    VENV_PATH="$(poetry env info --path 2>/dev/null || true)"
+# fi
 
 if [[ -z "$VENV_PATH" || ! -d "$VENV_PATH" ]]; then
     echo "No virtualenv found — locking dependencies and creating one..."

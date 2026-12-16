@@ -1,10 +1,7 @@
-from contextlib import contextmanager
-
 MAX_HISTORY = 50
 
 _replaying = False
 _loaded = False
-_capture = None
 _undo_stack = []
 _redo_stack = []
 
@@ -36,9 +33,6 @@ def record(action):
     if _replaying:
         return
     entry = {'type': type(action).__module__.split('.')[-1], 'data': action.data}
-    if _capture is not None:
-        _capture.append(entry)
-        return
     if _undo_stack and _undo_stack[-1]['type'] == entry['type'] and action.merge_with(_undo_stack[-1]['data']):
         _undo_stack[-1] = entry
     else:
@@ -46,20 +40,6 @@ def record(action):
         del _undo_stack[:-MAX_HISTORY]
     _redo_stack.clear()
     flush()  # temp: persist after every record
-
-
-@contextmanager
-def capture():
-    """Collect the entries recorded inside the block instead of adding them to
-    history, so a caller can wrap them into a single grouped action."""
-    global _capture
-    prev = _capture
-    entries = []
-    _capture = entries
-    try:
-        yield entries
-    finally:
-        _capture = prev
 
 
 def _replay(pop_stack, push_stack, method_name):
@@ -80,19 +60,6 @@ def _replay(pop_stack, push_stack, method_name):
             _replaying = False
     push_stack.append(entry)
     flush()
-
-
-@contextmanager
-def replay_guard(active):
-    """Re-apply replay suppression around a callback that was queued during a replay,
-    so it can't record a spurious action after the replay call has returned."""
-    global _replaying
-    prev = _replaying
-    _replaying = prev or active
-    try:
-        yield
-    finally:
-        _replaying = prev
 
 
 def _entry_label(entry):

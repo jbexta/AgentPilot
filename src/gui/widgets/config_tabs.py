@@ -7,7 +7,6 @@ from typing_extensions import override
 
 from utils.helpers import block_signals, set_module_type, tr
 
-from gui.gui_utils.helpers import find_attribute
 from gui.gui_utils.icon_button import IconButton
 from gui.gui_utils.layouts import CVBoxLayout
 
@@ -42,8 +41,9 @@ class ConfigTabs(ConfigCollection):
 
     @override
     def build_schema(self):
-        """Build the widgets of all tabs from `self.tabs`"""
-        with block_signals(self):
+        """Build the widgets of all tabs from `self.tabs`"""        # The tab bar drops a tab on its stack's widgetRemoved signal
+        stack = self.content.findChild(QStackedWidget)
+        with block_signals(self, exclude=(stack,)):
             # remove all tabs
             for i in reversed(range(self.content.count())):
                 widget = self.content.widget(i)

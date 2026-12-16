@@ -1,0 +1,13 @@
+desc: A vendored copy of the litellm library (v1.100.5), which the LiteLLM
+  provider uses to call models. It's kept in the source instead of being
+  installed from PyPI.
+Vendored package:
+  desc: The app puts this plugin's folder first on the import path, so
+    `import litellm` loads this copy even when another is installed.
+Version:
+  desc: Reports its version as 1.100.5 without reading installed package
+    metadata.
+Dependencies:
+  desc: Its runtime dependencies (tiktoken, tokenizers, pydantic-settings,
+    aiohttp and openai) are declared by the workflows plugin, and litellm
+    itself isn't a project dependency.

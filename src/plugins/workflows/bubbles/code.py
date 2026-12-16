@@ -1,3 +1,5 @@
+import qasync
+
 from plugins.workflows.bubbles import MessageButton, MessageBubble
 from utils.helpers import message_button
 
@@ -18,7 +20,8 @@ class CodeBubble(MessageBubble):
             super().__init__(parent=parent,
                              icon_path=':/resources/icon-run-solid.png')
 
-        def on_clicked(self):
+        @qasync.asyncSlot()
+        async def on_clicked(self):
             from utils.helpers import split_lang_and_code
             if self.msg_container.parent.workflow.responding:
                 return
@@ -38,10 +41,9 @@ class CodeBubble(MessageBubble):
             from plugins.openinterpreter.computer import computer
             oi_res = computer.run(lang, code)
             output = next(r for r in oi_res if r['format'] == 'output').get('content', '')
-            self.msg_container.parent.send_message(
+            await self.msg_container.parent.workflow.send_message(
                 output,
                 role='output',
                 as_member_id=member_id,
                 feed_back=True,
-                clear_input=False
             )

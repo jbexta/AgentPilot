@@ -17,32 +17,43 @@ config:
         # Modules
         The codebase is highly modular and extensible, allowing anyone to extend or override almost any aspect of the app.
 
-        The following are different types of modules supported by the app, where they are used, how they interact, and how to create them.
+        The following are different types of modules supported by the app, where they are used, how they interact, and how to create them. Each list shows the core modules first, then the modules of each plugin.
 
-        {% for category in ['Core', 'GUI'] %}
-        {% set category_lower = category.lower() %}
+        {% for category, prefix in [('Core', 'core.'), ('GUI', 'gui.'), ('Plugin', 'plugins.')] %}
         ## {{ category }} Modules:
-        {% for name, controller in system.modules.type_controllers.items() if controller.load_to_path.startswith(category_lower + ".") %}
+        {% for name, controller in system.modules.type_controllers.items() if controller.load_to_path.startswith(prefix) %}
         ### {{ name | capitalize }}
+        {% if prefix == 'plugins.' %}
+        _Defined by the {{ controller.load_to_path.split('.')[1] | capitalize }} plugin._
+        {% endif %}
         {% if controller.long_description and controller.long_description != "None" %}
         {{ controller.long_description }}
         {% else %}
         _No description available._
         {% endif %}
+        {% set groups = {'Core': []} %}
+        {% for module_name, module in controller.items() %}
+        {% set _ = groups.setdefault(module[10].split('.')[1] | capitalize if module[10] else 'Core', []).append((module_name, module)) %}
+        {% endfor %}
         <details>
           <summary>Implementations</summary>
-        {% for module_name, module in system.modules.type_controllers[name].items() %}
-        - [{{ module[4].__name__ }}](src/{{ controller.load_to_path | replace('.', '/') }}/{{ module_name }})
+        {% for group, modules in groups.items() if modules %}
+
+        **{{ group }}**
+        {% for module_name, module in modules %}
+        {% set label = module[4].__name__ if controller.class_based else module_name %}
+        - {% if module[8] %}[{{ label }}](src/{{ (module[10] or controller.load_to_path) | replace('.', '/') }}/{{ module_name }}.py){% else %}{{ label }} _(database only)_{% endif %}
+        {% endfor %}
         {% endfor %}
         </details>
         <details>
           <summary>Create a {{ name[:-1] | capitalize }}</summary>
-        To create a {{ name[:-1] | capitalize }} module, add a new file under `src/{{ controller.load_to_path | replace('.', '/') }}/` with the name of your module, for example `my_{{ name[:-1] }}.py`.
+        To create a {{ name[:-1] | capitalize }} module, add a new file under `src/{{ controller.load_to_path | replace('.', '/') }}/`, or under `src/plugins/<your_plugin>/{{ controller.load_to_path.split('.')[-1] }}/` to ship it in a plugin, with the name of your module, for example `my_{{ name[:-1] }}.py`.
 
         {%  if controller.class_based %}
         This file must contain a class definition{%  if controller.inherit_from %} that inherits from `{{ controller.inherit_from }}`{% endif %}.
 
-        Note: If more than one class is declared in the file, then you must mark your {{ name[:-1] }}  class with the decorator `@set_module_type('{{ name | capitalize }}')`.
+        Note: If more than one class is declared in the file, then you must mark your {{ name[:-1] }} class with the decorator `@set_module_type('{{ name | capitalize }}')`.
         {% endif %}
         </details>
         {% endfor %}

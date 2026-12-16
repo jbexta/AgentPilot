@@ -1,11 +1,9 @@
-import ast
+import asyncio
+import inspect
 import json
-from textwrap import dedent
-from typing import Any
-
-import astor
 
 from gui import system
+from plugins.workflows.managers.environments import UNIQUE_STR
 from plugins.workflows.members import Block
 from utils.helpers import set_module_type
 
@@ -26,20 +24,13 @@ class Code(Block):
             },
         }
 
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
-
     async def receive(self):
         """The entry response method for the member."""
         env_id = self.config.get('environment', None)
 
-        environment_tup = system.manager.environments.get(env_id)
-        if environment_tup is None:
-            environment_tup = system.manager.environments.get_env_from_name('Local')
-        if environment_tup is None:
-            raise Exception(f"Environment not found for block")
-
-        name, environment = environment_tup
+        envs = system.manager.environments
+        _, environment = (envs.get(env_id) or envs.get_env_from_name('Local')
+                          or (None, envs.default))
 
         lang = self.config.get('language', 'Python')
         code = await self.get_content(run_sub_blocks=False)
@@ -59,11 +50,20 @@ class Code(Block):
             result = 'No code provided'
         else:
             try:
-                wrapped_code = self.wrap_code(lang, code, params)
-                result = environment.run_code(lang, wrapped_code, venv_path)
-                unique_str = '##%##@##!##%##@##!##'
-                if unique_str in result:
-                    result = result.split(unique_str)[-1].strip()
+                wrapped_code = environment.wrap_code(lang, code, params)
+                result = environment.run_code(
+                    lang, wrapped_code, venv_path, workflow=self.workflow)
+                if inspect.isawaitable(result):
+                    task = asyncio.ensure_future(result)
+                    while not task.done():
+                        await asyncio.wait({task}, timeout=0.2)
+                        if self.workflow.stop_requested:
+                            task.cancel()
+                            await asyncio.wait({task})
+                            return
+                    result = task.result()
+                if UNIQUE_STR in result:
+                    result = result.split(UNIQUE_STR)[-1].strip()
             except Exception as e:
                 result = json.dumps({'status': 'error', 'output': str(e)})
 
@@ -77,146 +77,9 @@ class Code(Block):
 
         role = self.default_role if status == 'success' else 'error'
         yield role, output
-        self.workflow.save_message(role, output, self.full_member_id())
-
         if status == 'error':
-            raise Exception(result)
+            raise Exception(output)
+        self.save_output(role, output)
 
         # yield 'block', output
         # self.workflow.save_message('block', output, self.full_member_id())
-
-    def wrap_code(self, lang, code, params=None):
-        params = params or {}
-        if lang != 'Python':
-            return code  # only wrap python for now
-
-        code_ast = ast.parse(code)
-
-        import_block = ast.Import(names=[
-            ast.alias(name='json', asname=None),
-            ast.alias(name='os', asname=None),
-        ])
-
-        # # define helper function to get os.environ, if doesn't exist raise an error
-        helpers_ast = ast.parse(dedent("""
-            def get_os_environ(key):
-                val = os.environ.get(key)
-                if val is None:
-                    raise Exception(f"No environment variable found for `{key}`")
-                return val
-        """))
-
-        # define tool code wrapped in a function
-        func_block = ast.FunctionDef(
-            name='wrapped_method',
-            args=ast.arguments(
-                posonlyargs=[],
-                args=[ast.arg(arg=param_name, annotation=None) for param_name in params.keys()],  # Create argument for each parameter
-                kwonlyargs=[],
-                kw_defaults=[],
-                kwarg=None,
-                defaults=[ast.Constant(value=None) for _ in params.keys()]  # Default values for each parameter
-            ),
-            body=code_ast.body,
-            decorator_list=[]
-        )
-
-        # define a params ast dict from params
-        define_params = ast.Assign(
-            targets=[ast.Name(id='params', ctx=ast.Store())],
-            value=ast.Dict(
-                keys=[ast.Str(s=k) for k in params.keys()],
-                values=[ast.Str(s=v) for v in params.values()]
-            )
-        )
-
-        try_block = ast.Try(
-            body=[
-                ast.Assign(
-                    targets=[ast.Name(id='result', ctx=ast.Store())],
-                    value=ast.Call(
-                        func=ast.Name(id='wrapped_method', ctx=ast.Load()),
-                        args=[],
-                        keywords=[
-                            ast.keyword(arg=k, value=ast.Subscript(
-                                value=ast.Name(id='params', ctx=ast.Load()),
-                                slice=ast.Constant(value=k)
-                            )) for k in params.keys()
-                        ]
-                    )
-                ),
-                ast.Assign(
-                    targets=[ast.Name(id='response', ctx=ast.Store())],
-                    value=ast.Call(
-                        func=ast.Name(id='json.dumps', ctx=ast.Load()),
-                        args=[
-                            ast.Dict(
-                                keys=[ast.Str(s='status'), ast.Str(s='output')],
-                                values=[
-                                    ast.Str(s='success'),
-                                    ast.Name(id='result', ctx=ast.Load())
-                                ]
-                            )
-                        ],
-                        keywords=[]
-                    )
-                )
-            ],
-            handlers=[
-                ast.ExceptHandler(
-                    type=ast.Name(id='Exception', ctx=ast.Load()),
-                    name='e',
-                    body=[
-                        ast.Assign(
-                            targets=[ast.Name(id='response', ctx=ast.Store())],
-                            value=ast.Call(
-                                func=ast.Name(id='json.dumps', ctx=ast.Load()),
-                                args=[
-                                    ast.Dict(
-                                        keys=[ast.Str(s='status'), ast.Str(s='output')],
-                                        values=[
-                                            ast.Str(s='error'),
-                                            ast.Call(
-                                                func=ast.Name(id='str', ctx=ast.Load()),
-                                                args=[ast.Name(id='e', ctx=ast.Load())],
-                                                keywords=[]
-                                            )
-                                        ]
-                                    )
-                                ],
-                                keywords=[]
-                            )
-                        )
-                    ]
-                )
-            ],
-            orelse=[],
-            finalbody=[]
-        )
-
-        # Print the 'response' after the try block
-        unique_str = '##%##@##!##%##@##!##'
-        print_response = ast.Expr(
-            value=ast.Call(
-                func=ast.Name(id='print', ctx=ast.Load()),
-                args=[
-                    ast.BinOp(
-                        left=ast.Str(s=unique_str),
-                        op=ast.Add(),
-                        right=ast.Call(
-                            func=ast.Name(id='str', ctx=ast.Load()),
-                            args=[ast.Name(id='response', ctx=ast.Load())],
-                            keywords=[]
-                        )
-                    )
-                ],
-                keywords=[]
-            )
-        )
-
-        # Construct the final AST
-        final_ast = ast.Module(body=[import_block, helpers_ast, func_block, define_params, try_block, print_response])
-
-        # Convert the AST back to a code string
-        wrapped_code = astor.to_source(final_ast)
-        return wrapped_code

@@ -44,7 +44,7 @@
     "Effort": "Труд",
     "Max budget": "Макс. буџет",
     "Stop the turn once it costs this many USD.": "Запри го потегот кога ќе чини толку USD.",
-    "Force subscription login": "Присилна најава со претплата",
+    "Use subscription login": "Присилна најава со претплата",
     "Ignore API keys and bill your own Claude subscription login instead.": "Игнорирај ги API-клучевите и наплаќај ја сопствената претплата за Claude.",
     "Verbatim prompts": "Дословни барања",
     "Send prompts as written: no @path file expansion or slash commands.": "Испраќај ги барањата како што се напишани: без проширување на датотеки @патека и без команди со коса црта.",

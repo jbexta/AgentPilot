@@ -13,28 +13,33 @@ config:
     width: 450.0
     height: 350.0
     config:
-      data: |-
+      data: |
         # Telephony Plugin (`src/plugins/telephony`)
 
-        Phone calls with live voice agents. A phone carrier connects calls to **OpenAI's SIP endpoint**, where a Live Agent entity answers.
+        Phone calls held by live agents. A carrier (Twilio or Telnyx) routes each call into **OpenAI's SIP endpoint**, where an agent with a Live Agent member talks on it. Requires the Workflows plugin.
 
-        ## 1. Carriers (`telephonies/`, controller `telephonies`)
-        `Telephony` (defined in `managers/telephony.py`) is the carrier interface: `place_call`, `connect_contact`, `bridge`, `hangup`, `caller_ids`, `parse_webhook`, `register_webhook`, `ensure_allowed_countries`.
-        Carriers: **Twilio**, **Telnyx**.
+        ## Setup
 
-        ## 2. Manager (`managers/telephony.py`)
-        `TelephonyManager`:
-        *   **Outbound** (`start_call`): calls the agent's SIP URI first, with custom SIP headers, so the agent is live before the contact's phone rings. The contact is then connected to that call.
-        *   **Inbound/outbound sessions** (`on_openai_incoming`): OpenAI reports a pending SIP session. Calls we placed are answered straight away; for incoming calls the user is asked to answer, unless *Auto-accept after* is set. `answer` opens a chat from the live agent entity, accepts the call with its config, and runs it. For incoming calls the agent is told to greet the caller.
-        *   `setup_telnyx` / `setup_twilio`: configure the carrier entirely through its API (voice app, webhook, caller ID verification, allowed countries).
-        *   `register_public_url`: the tunnel URL changes every launch, so OpenAI's and the carrier's webhooks are re-pointed at the new URL.
-        *   Connection failures are retried once (`_with_retry`).
+        1. Add the carrier's secrets in Settings > Secrets: `TWILIO_ACCOUNT_SID` and `TWILIO_AUTH_TOKEN`, or `TELNYX_API_KEY` and `TELNYX_PUBLIC_KEY`. Calls are accepted with the OpenAI API's key.
+        2. In Settings > Telephony, choose the Provider and enter the OpenAI project ID.
+        3. Click **Set up Twilio** or **Set up Telnyx** to configure the carrier through its API and verify the From number as caller ID.
+        4. Choose the default agents, **Call with agent** and **Answer with agent**. Rules below them pick other agents by direction and contact.
 
-        ## 3. Daemon (`daemons/telephony_webhook.py`)
-        `TelephonyWebhookDaemon` runs an aiohttp server (routes `/openai`, `/telephony/<name>`, `/twilio/voice`, `/health`) once a provider is configured, and exposes it to the internet through a **Cloudflare quick tunnel** (`pycloudflared`). If the tunnel dies (e.g. when DNS drops) it is reopened, and DNS failures are worked around by resolving the tunnel edge over DoH.
+        ## Calls
 
-        ## 4. Page (`pages/telephony.py`)
-        `Page_Telephony_Settings` (settings page): Provider, From number, Answer with agent, Auto-accept after, OpenAI project ID, Allowed countries, Telnyx connection ID, Set up Telnyx / Twilio buttons, Public URL, Port.
+        **Outgoing** calls are placed from the Contacts page, or by agents with the `telephony_call` tool, which returns the transcript when the call ends. The carrier dials the agent first, tagged with an `X-AP-Token` SIP header, and rings the contact once the agent is live.
+
+        **Incoming** calls are transferred to the SIP endpoint with the caller's number in an `X-AP-Caller` header, and the app asks to answer them. **Auto-accept after** answers on its own, but only when a rule picked the agent.
+
+        The agent is the one passed to the tool, else the first matching rule's, else the default.
+
+        ## Webhook Daemon (`daemons/telephony_webhook.py`)
+
+        Once a provider is chosen, `TelephonyWebhookDaemon` serves the webhooks on the **Port** setting and publishes them through a **Cloudflare quick tunnel**. Its URL changes on every launch, so `register_public_url` re-points OpenAI's and the carrier's webhooks at it. The tunnel is reopened if it dies or stops answering.
+
+        ## Adding a Carrier
+
+        Add a `Carriers` module to `carriers/`, subclassing `Carrier` (`managers/telephony.py`). Set `name` and `secrets`, and implement `place_call`, `hangup`, `caller_ids`, `verify_webhook` and `parse_webhook` (returning `answered`, `incoming` or `ended` events), plus `register_webhook`, `bridge`, `ensure_allowed_countries` and `connect_contact` as the carrier needs.
       _format_block_keys:
       - data
       _TYPE: text

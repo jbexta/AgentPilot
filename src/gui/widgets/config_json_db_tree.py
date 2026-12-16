@@ -26,7 +26,6 @@ class ConfigJsonDBTree(ConfigWidget):
         tree_height = kwargs.get('tree_height', None)
 
         self.readonly = kwargs.get('readonly', False)
-        tree_width = kwargs.get('tree_width', 200)
         tree_header_hidden = kwargs.get('tree_header_hidden', False)
         layout_type = kwargs.get('layout_type', 'vertical')
 
@@ -51,6 +50,11 @@ class ConfigJsonDBTree(ConfigWidget):
         self.layout.addLayout(tree_layout)
 
         self.tree.move(-15, 0)
+
+    @override
+    def build_schema(self):
+        self.tree.build_columns_from_schema(self.schema)
+        super().build_schema()
 
     @override
     def load(self):

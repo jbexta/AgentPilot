@@ -44,7 +44,7 @@
     "Effort": "Piepūle",
     "Max budget": "Maks. budžets",
     "Stop the turn once it costs this many USD.": "Apturēt gājienu, kad tas izmaksā tik daudz USD.",
-    "Force subscription login": "Piespiest pieteikšanos ar abonementu",
+    "Use subscription login": "Piespiest pieteikšanos ar abonementu",
     "Ignore API keys and bill your own Claude subscription login instead.": "Ignorēt API atslēgas un tā vietā izmantot savu Claude abonementu.",
     "Verbatim prompts": "Burtiskas uzvednes",
     "Send prompts as written: no @path file expansion or slash commands.": "Sūtīt uzvednes, kā uzrakstīts: bez @ceļš failu izvēršanas un slīpsvītras komandām.",

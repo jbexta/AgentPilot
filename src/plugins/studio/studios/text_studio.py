@@ -1,4 +1,5 @@
 import os
+import re
 
 from PySide6.QtWidgets import (
     QWidget, QLabel, QGroupBox, QStatusBar,
@@ -7,31 +8,32 @@ from PySide6.QtWidgets import (
     QCheckBox
 )
 from PySide6.QtCore import (
-    Qt, QRegularExpression, QRect, QSize, Signal
+    Qt, QRegularExpression, QRect, QSize, QPoint, QPointF, Signal
 )
 from PySide6.QtGui import (
     QTextCursor, QColor, QFont, QTextDocument, QPainter,
-    QTextFormat, QTextOption, QKeySequence
+    QTextFormat, QKeySequence
 )
 
-from gui.gui_utils.helpers import find_main
 from gui.gui_utils.custom_menu import CustomMenu
 from gui.gui_utils.layouts import CVBoxLayout, CHBoxLayout
+from utils import module_mirror
 from utils.helpers import apply_alpha_to_hex, block_signals, llm_tool, set_module_type
 from gui import system
-from gui.style import SECONDARY_COLOR
+from gui.gui_utils.style import SECONDARY_COLOR
+
+FILE_FILTER = "All Files (*);;Python Files (*.py);;Text Files (*.txt);;JavaScript Files (*.js)"
 
 
 @set_module_type('Studios')
 class TextStudio(QWidget):
     """Single-file text editor studio with syntax highlighting and search/replace."""
-    associated_extensions = ['txt', 'py', 'js', 'html', 'css', 'json', 'xml', 'md', 'sql', 'yaml', 'yml', 'ini', 'toml', 'cfg', 'conf', 'log', 'csv', 'tsv']
+    associated_extensions = ['txt', 'py', 'js', 'html', 'css', 'json', 'xml', 'md', 'rs', 'sql', 'yaml', 'yml', 'ini', 'toml', 'cfg', 'conf', 'log', 'csv', 'tsv']
     modified = Signal()
     close_requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.main = find_main()
         self.filepath = None
         self.search_dialog = None
         self.autosave_enabled = True
@@ -40,27 +42,22 @@ class TextStudio(QWidget):
         self.highlighter_map = {}  # {extension: highlighter_class}
         self._load_highlighters()
 
-        # Single editor
         self.editor = CodeEditor()
         self.editor.cursorPositionChanged.connect(self.update_cursor_position)
         self.editor.selectionChanged.connect(self.update_selection_info)
-        self.editor.textChanged.connect(lambda: self.mark_modified(self.editor))
+        self.editor.textChanged.connect(self.mark_modified)
         self.editor.modificationChanged.connect(
             lambda changed: changed and self.modified.emit())
 
-        # Menu bar
         self.menubar = self.MenuBar(self)
 
-        # Status bar
         self.status_bar = QStatusBar()
         self.position_label = QLabel("Ln 1, Col 1")
         self.selection_label = QLabel("")
-        self.encoding_label = QLabel("UTF-8")
-        self.line_ending_label = QLabel("LF")
         self.status_bar.addWidget(self.position_label)
         self.status_bar.addWidget(self.selection_label)
-        self.status_bar.addPermanentWidget(self.encoding_label)
-        self.status_bar.addPermanentWidget(self.line_ending_label)
+        self.status_bar.addPermanentWidget(QLabel("UTF-8"))
+        self.status_bar.addPermanentWidget(QLabel("LF"))
 
         self.layout = CVBoxLayout(self)
         self.layout.addWidget(self.menubar)
@@ -73,12 +70,9 @@ class TextStudio(QWidget):
             'Highlighters',
             fetch_keys=('name', 'class',)
         )
-
         for _, highlighter_class in highlighters:
-            if highlighter_class and hasattr(highlighter_class, 'associated_extensions'):
-                for ext in highlighter_class.associated_extensions:
-                    ext_normalized = ext.lower().lstrip('.')
-                    self.highlighter_map[ext_normalized] = highlighter_class
+            for ext in getattr(highlighter_class, 'associated_extensions', ()):
+                self.highlighter_map[ext.lower().lstrip('.')] = highlighter_class
 
     class MenuBar(CustomMenu):
         def __init__(self, parent):
@@ -87,29 +81,11 @@ class TextStudio(QWidget):
                 {
                     'text': 'File',
                     'submenu': [
-                        {
-                            'text': 'Open',
-                            'shortcut': QKeySequence.Open,
-                            'target': parent.open_file,
-                        },
-                        {
-                            'text': 'Save',
-                            'shortcut': QKeySequence.Save,
-                            'target': parent.save_file,
-                        },
-                        {
-                            'text': 'Save As',
-                            'shortcut': QKeySequence.SaveAs,
-                            'target': parent.save_file_as,
-                        },
-                        {
-                            'text': 'Close',
-                            'shortcut': QKeySequence.Close,
-                            'target': parent.close_file,
-                        },
-                        {
-                            'type': 'separator',
-                        },
+                        {'text': 'Open', 'shortcut': QKeySequence.Open, 'target': parent.open_file},
+                        {'text': 'Save', 'shortcut': QKeySequence.Save, 'target': parent.save_file},
+                        {'text': 'Save As', 'shortcut': QKeySequence.SaveAs, 'target': parent.save_file_as},
+                        {'text': 'Close', 'shortcut': QKeySequence.Close, 'target': parent.close_file},
+                        {'type': 'separator'},
                         {
                             'text': 'Autosave',
                             'checkable': True,
@@ -130,24 +106,10 @@ class TextStudio(QWidget):
                 {
                     'text': 'View',
                     'submenu': [
-                        {
-                            'text': 'Zoom In',
-                            'shortcut': QKeySequence.ZoomIn,
-                            'target': parent.zoom_in,
-                        },
-                        {
-                            'text': 'Zoom Out',
-                            'shortcut': QKeySequence.ZoomOut,
-                            'target': parent.zoom_out,
-                        },
-                        {
-                            'text': 'Reset Zoom',
-                            'shortcut': 'Ctrl+0',
-                            'target': parent.reset_zoom,
-                        },
-                        {
-                            'type': 'separator',
-                        },
+                        {'text': 'Zoom In', 'shortcut': QKeySequence.ZoomIn, 'target': parent.zoom_in},
+                        {'text': 'Zoom Out', 'shortcut': QKeySequence.ZoomOut, 'target': parent.zoom_out},
+                        {'text': 'Reset Zoom', 'shortcut': 'Ctrl+0', 'target': parent.reset_zoom},
+                        {'type': 'separator'},
                         {
                             'text': 'Word Wrap',
                             'checkable': True,
@@ -160,21 +122,19 @@ class TextStudio(QWidget):
                             'checked_state': lambda: parent.editor.line_number_area.isVisible(),
                             'target': parent.toggle_line_numbers,
                         },
+                        {
+                            'text': 'Sticky Scroll',
+                            'checkable': True,
+                            'checked_state': lambda: parent.editor.sticky_scroll,
+                            'target': parent.toggle_sticky_scroll,
+                        },
                     ],
                 },
                 {
                     'text': 'Search',
                     'submenu': [
-                        {
-                            'text': 'Find',
-                            'shortcut': QKeySequence.Find,
-                            'target': parent.show_find_dialog,
-                        },
-                        {
-                            'text': 'Replace',
-                            'shortcut': QKeySequence.Replace,
-                            'target': parent.show_replace_dialog,
-                        },
+                        {'text': 'Find', 'shortcut': QKeySequence.Find, 'target': parent.show_find_dialog},
+                        {'text': 'Replace', 'shortcut': QKeySequence.Replace, 'target': parent.show_replace_dialog},
                     ],
                 },
             ]
@@ -183,13 +143,7 @@ class TextStudio(QWidget):
     def open_file(self, filepath=None):
         """Open a file in the editor."""
         if not filepath:
-            filepath, _ = QFileDialog.getOpenFileName(
-                self,
-                "Open File",
-                "",
-                "All Files (*);;Python Files (*.py);;Text Files (*.txt);;JavaScript Files (*.js)"
-            )
-
+            filepath, _ = QFileDialog.getOpenFileName(self, "Open File", "", FILE_FILTER)
         if not filepath:
             return
 
@@ -199,14 +153,7 @@ class TextStudio(QWidget):
 
             with block_signals(self.editor):
                 self.editor.setPlainText(content)
-                self.filepath = filepath
-                self.editor.filepath = filepath
-                self.editor.is_modified = False
-
-                self.apply_syntax_highlighting(self.editor, filepath)
-
-                # Reset modified state after setup (highlighting may trigger textChanged)
-                self.editor.is_modified = False
+                self._set_filepath(filepath)
 
         except Exception as e:
             QMessageBox.critical(self, "Error", f"Failed to open file: {str(e)}")
@@ -216,64 +163,52 @@ class TextStudio(QWidget):
         self.close_requested.emit()
 
     def save_file(self):
-        """Save the current file."""
+        """Save the current file, skipping the write if it is unchanged on disk."""
         if not self.filepath:
             self.save_file_as()
             return
 
+        content = self.editor.toPlainText()
         try:
-            content = self.editor.toPlainText()
-            try:
-                with open(self.filepath, 'r', encoding='utf-8') as f:
-                    if f.read() == content:
-                        self.editor.is_modified = False
-                        return
-            except (OSError, UnicodeDecodeError):
-                pass
-            with open(self.filepath, 'w', encoding='utf-8') as file:
-                file.write(content)
+            with open(self.filepath, 'r', encoding='utf-8') as f:
+                unchanged = f.read() == content
+        except (OSError, UnicodeDecodeError):
+            unchanged = False
 
+        if unchanged or self._write(self.filepath, content):
             self.editor.is_modified = False
-
-        except Exception as e:
-            QMessageBox.critical(self, "Error", f"Failed to save file: {str(e)}")
 
     def save_file_as(self):
         """Save the current file with a new name."""
-        filepath, _ = QFileDialog.getSaveFileName(
-            self,
-            "Save File As",
-            "",
-            "All Files (*);;Python Files (*.py);;Text Files (*.txt);;JavaScript Files (*.js)"
-        )
+        filepath, _ = QFileDialog.getSaveFileName(self, "Save File As", "", FILE_FILTER)
+        if filepath and self._write(filepath, self.editor.toPlainText()):
+            self._set_filepath(filepath)
 
-        if not filepath:
-            return
-
+    def _write(self, filepath, content):
+        """Write content to filepath, returning whether it succeeded."""
         try:
             with open(filepath, 'w', encoding='utf-8') as file:
-                file.write(self.editor.toPlainText())
-
-            self.filepath = filepath
-            self.editor.filepath = filepath
-            self.editor.is_modified = False
-            self.apply_syntax_highlighting(self.editor, filepath)
-
+                file.write(content)
+            module_mirror.trust(filepath)
+            return True
         except Exception as e:
             QMessageBox.critical(self, "Error", f"Failed to save file: {str(e)}")
+            return False
+
+    def _set_filepath(self, filepath):
+        self.filepath = filepath
+        self.editor.filepath = filepath
+        self.apply_syntax_highlighting(self.editor, filepath)
+        self.editor.sticky_scope_area.refresh()
+        self.editor.is_modified = False
 
     def toggle_autosave(self, checked):
         """Toggle autosave mode."""
         self.autosave_enabled = checked
 
-    def mark_modified(self, editor):
-        """Mark a file as modified."""
-        if not hasattr(editor, 'is_modified'):
-            editor.is_modified = False
-
-        if not editor.is_modified:
-            editor.is_modified = True
-
+    def mark_modified(self):
+        """Mark the file as modified, saving it if autosave is on."""
+        self.editor.is_modified = True
         if self.autosave_enabled and self.filepath:
             self.save_file()
 
@@ -281,7 +216,8 @@ class TextStudio(QWidget):
         """Apply syntax highlighting based on file type."""
         ext = os.path.splitext(filepath)[1].lower().lstrip('.')
 
-        highlighter_class = self.highlighter_map.get(ext)
+        highlighter_class = self.highlighter_map.get(
+            ext or os.path.basename(filepath).lower())
 
         if highlighter_class:
             highlighter = highlighter_class(editor.document())
@@ -302,143 +238,62 @@ class TextStudio(QWidget):
         #     editor.highlighter = None
         #     self.language_combo.setCurrentIndex(0)  # Set to "Plain Text"
 
-    def detect_and_set_language(self, filepath):
-        """Detect and set language in combo box."""
-        return
-        ext = os.path.splitext(filepath)[1].lower()
-        ext = ext.lstrip('.')
-
-        # Look up highlighter for this extension
-        highlighter_class = self.highlighter_map.get(ext)
-
-        if highlighter_class:
-            class_name = highlighter_class.__name__
-            if class_name.endswith('Highlighter'):
-                display_name = class_name[:-11]
-            else:
-                display_name = class_name
-
-            index = self.language_combo.findText(display_name)
-            if index >= 0:
-                self.language_combo.setCurrentIndex(index)
-        else:
-            self.language_combo.setCurrentIndex(0)  # "Plain Text"
-
-    def on_language_changed(self, language):
-        """Handle language selection change."""
-        if language == "Plain Text":
-            self.editor.highlighter = None
-        else:
-            highlighter_class = None
-            for ext, h_class in self.highlighter_map.items():
-                class_name = h_class.__name__
-                if class_name.endswith('Highlighter'):
-                    display_name = class_name[:-11]
-                else:
-                    display_name = class_name
-
-                if display_name == language:
-                    highlighter_class = h_class
-                    break
-
-            if highlighter_class:
-                highlighter = highlighter_class(self.editor.document())
-                self.editor.highlighter = highlighter
-            else:
-                self.editor.highlighter = None
-
     def update_cursor_position(self):
         """Update cursor position in status bar."""
         cursor = self.editor.textCursor()
-        line = cursor.blockNumber() + 1
-        column = cursor.columnNumber() + 1
-        self.position_label.setText(f"Ln {line}, Col {column}")
+        self.position_label.setText(f"Ln {cursor.blockNumber() + 1}, Col {cursor.columnNumber() + 1}")
 
     def update_selection_info(self):
         """Update selection info in status bar."""
         cursor = self.editor.textCursor()
         if cursor.hasSelection():
             sel_text = cursor.selectedText()
-            sel_lines = sel_text.count('\n') + 1
-            sel_chars = len(sel_text)
-            self.selection_label.setText(f"Sel: {sel_chars} chars, {sel_lines} lines")
+            # Qt separates selected lines with the paragraph separator, not '\n'
+            sel_lines = sel_text.count(' ') + 1
+            self.selection_label.setText(f"Sel: {len(sel_text)} chars, {sel_lines} lines")
         else:
             self.selection_label.setText("")
 
-    # Search operations
     def show_find_dialog(self):
-        """Show find dialog."""
-        if not self.search_dialog:
-            self.search_dialog = SearchDialog(self, replace_mode=False)
-        else:
-            self.search_dialog.set_mode(replace_mode=False)
-
-        if self.editor.textCursor().hasSelection():
-            self.search_dialog.search_input.setText(self.editor.textCursor().selectedText())
-
-        self.search_dialog.show()
-        self.search_dialog.raise_()
-        self.search_dialog.activateWindow()
+        self._show_search_dialog(replace_mode=False)
 
     def show_replace_dialog(self):
-        """Show replace dialog."""
-        if not self.search_dialog:
-            self.search_dialog = SearchDialog(self, replace_mode=True)
-        else:
-            self.search_dialog.set_mode(replace_mode=True)
+        self._show_search_dialog(replace_mode=True)
 
-        if self.editor.textCursor().hasSelection():
-            self.search_dialog.search_input.setText(self.editor.textCursor().selectedText())
+    def _show_search_dialog(self, replace_mode):
+        if not self.search_dialog:
+            self.search_dialog = SearchDialog(self)
+        self.search_dialog.set_mode(replace_mode)
+
+        cursor = self.editor.textCursor()
+        if cursor.hasSelection():
+            self.search_dialog.search_input.setText(cursor.selectedText())
 
         self.search_dialog.show()
         self.search_dialog.raise_()
         self.search_dialog.activateWindow()
 
-    def find_next(self):
-        """Find next occurrence."""
-        if self.search_dialog and self.search_dialog.search_input.text():
-            self.search_dialog.find_next()
-
-    def find_previous(self):
-        """Find previous occurrence."""
-        if self.search_dialog and self.search_dialog.search_input.text():
-            self.search_dialog.find_previous()
-
-    # View operations
     def zoom_in(self):
-        """Zoom in text."""
         self.editor.zoomIn(2)
 
     def zoom_out(self):
-        """Zoom out text."""
         self.editor.zoomOut(2)
 
     def reset_zoom(self):
-        """Reset zoom level."""
         font = self.editor.font()
         font.setPointSize(10)
         self.editor.setFont(font)
 
     def toggle_line_numbers(self, checked):
-        """Toggle line numbers."""
         self.editor.line_number_area.setVisible(checked)
-        self.editor.setViewportMargins(self.editor.line_number_area_width() if checked else 0, 0, 0, 0)
+        self.editor.update_line_number_area_width()
+
+    def toggle_sticky_scroll(self, checked):
+        self.editor.sticky_scroll = checked
+        self.editor.sticky_scope_area.refresh()
 
     def toggle_word_wrap(self, checked):
-        """Toggle word wrap."""
-        if checked:
-            self.editor.setLineWrapMode(QPlainTextEdit.WidgetWidth)
-        else:
-            self.editor.setLineWrapMode(QPlainTextEdit.NoWrap)
-
-    def toggle_whitespace(self, checked):
-        """Toggle whitespace visibility."""
-        option = self.editor.document().defaultTextOption()
-        if checked:
-            option.setFlags(option.flags() | QTextOption.ShowTabsAndSpaces)
-        else:
-            option.setFlags(option.flags() & ~QTextOption.ShowTabsAndSpaces)
-        self.editor.document().setDefaultTextOption(option)
+        self.editor.setLineWrapMode(QPlainTextEdit.WidgetWidth if checked else QPlainTextEdit.NoWrap)
 
 
 class CodeEditor(QPlainTextEdit):
@@ -447,39 +302,35 @@ class CodeEditor(QPlainTextEdit):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.line_number_area = LineNumberArea(self)
+        self.sticky_scope_area = StickyScopeArea(self)
+        self.sticky_scroll = True
         self.filepath = None
         self.is_modified = False
         self.highlighter = None
         # self._line_number_area_visible = True  # Track line number visibility
 
-        # Set default font
         font = QFont("Consolas", 10)
         font.setStyleHint(QFont.Monospace)
         self.setFont(font)
 
-        # Connect signals
         self.blockCountChanged.connect(self.update_line_number_area_width)
         self.updateRequest.connect(self.update_line_number_area)
+        self.updateRequest.connect(self.sticky_scope_area.refresh)
         self.cursorPositionChanged.connect(self.highlight_current_line)
 
-        self.update_line_number_area_width(0)
+        self.update_line_number_area_width()
         self.highlight_current_line()
 
-        # Set tab width
         self.setTabStopDistance(4 * self.fontMetrics().horizontalAdvance(' '))
 
     def line_number_area_width(self):
-        """Calculate width needed for line number area."""
-        digits = 1
-        max_num = max(1, self.blockCount())
-        while max_num >= 10:
-            max_num //= 10
-            digits += 1
-        space = 3 + self.fontMetrics().horizontalAdvance('9') * digits
-        return space
+        """Width needed for the line number area, or 0 when hidden."""
+        if self.line_number_area.isHidden():
+            return 0
+        digits = len(str(max(1, self.blockCount())))
+        return 3 + self.fontMetrics().horizontalAdvance('9') * digits
 
-    def update_line_number_area_width(self, _):
-        """Update the width of the line number area."""
+    def update_line_number_area_width(self, _=None):
         self.setViewportMargins(self.line_number_area_width(), 0, 0, 0)
 
     def update_line_number_area(self, rect, dy):
@@ -490,15 +341,13 @@ class CodeEditor(QPlainTextEdit):
             self.line_number_area.update(0, rect.y(), self.line_number_area.width(), rect.height())
 
         if rect.contains(self.viewport().rect()):
-            self.update_line_number_area_width(0)
+            self.update_line_number_area_width()
 
     def resizeEvent(self, event):
-        """Handle resize events."""
         super().resizeEvent(event)
         cr = self.contentsRect()
-        line_number_area_width = self.line_number_area_width() if self.line_number_area.isVisible() else 0
-        self.line_number_area.setGeometry(QRect(cr.left(), cr.top(),
-                                                line_number_area_width, cr.height()))
+        self.line_number_area.setGeometry(QRect(cr.left(), cr.top(), self.line_number_area_width(), cr.height()))
+        self.sticky_scope_area.refresh()
 
     def line_number_area_paint_event(self, event):
         """Paint the line numbers."""
@@ -508,24 +357,21 @@ class CodeEditor(QPlainTextEdit):
 
         try:
             painter.fillRect(event.rect(), QColor(SECONDARY_COLOR))
+            painter.setPen(QColor(120, 120, 120))
 
             block = self.firstVisibleBlock()
-            block_number = block.blockNumber()
             top = self.blockBoundingGeometry(block).translated(self.contentOffset()).top()
             bottom = top + self.blockBoundingRect(block).height()
 
             while block.isValid() and top <= event.rect().bottom():
                 if block.isVisible() and bottom >= event.rect().top():
-                    number = str(block_number + 1)
-                    painter.setPen(QColor(120, 120, 120))
                     painter.drawText(0, top, self.line_number_area.width() - 3,
-                                   self.fontMetrics().height(),
-                                   Qt.AlignRight, number)
+                                     self.fontMetrics().height(),
+                                     Qt.AlignRight, str(block.blockNumber() + 1))
 
                 block = block.next()
                 top = bottom
                 bottom = top + self.blockBoundingRect(block).height()
-                block_number += 1
         finally:
             painter.end()
 
@@ -535,15 +381,33 @@ class CodeEditor(QPlainTextEdit):
 
         if not self.isReadOnly():
             selection = QTextEdit.ExtraSelection()
-            TEXT_COLOR = system.manager.config.get('display.text_color', '#c4c4c4')
-            line_color = apply_alpha_to_hex(TEXT_COLOR, 0.1)
-            selection.format.setBackground(QColor(line_color))
+            text_color = system.manager.config.get('display.text_color', '#c4c4c4')
+            selection.format.setBackground(QColor(apply_alpha_to_hex(text_color, 0.1)))
             selection.format.setProperty(QTextFormat.FullWidthSelection, True)
             selection.cursor = self.textCursor()
             selection.cursor.clearSelection()
             extra_selections.append(selection)
 
         self.setExtraSelections(extra_selections)
+
+    def contextMenuEvent(self, event):
+        if self.isReadOnly():
+            super().contextMenuEvent(event)
+            return
+
+        from plugins.workflows.widgets.text_generate_popup import TextGeneratePopup
+        CustomMenu(schema=[
+            {
+                'type': 'create_standard',
+                'widget': self,
+            },
+            {
+                'text': 'Modify text' if self.textCursor().hasSelection() else 'Generate text',
+                'target': lambda: TextGeneratePopup(
+                    self, f'The file `{self.filepath}`' if self.filepath else 'An unsaved file',
+                ).show(),
+            },
+        ]).show_popup_menu(parent=self)
 
 
 class LineNumberArea(QWidget):
@@ -554,18 +418,110 @@ class LineNumberArea(QWidget):
         self.editor = editor
 
     def sizeHint(self):
-        """Return size hint."""
         return QSize(self.editor.line_number_area_width(), 0)
 
     def paintEvent(self, event):
-        """Paint line numbers."""
         self.editor.line_number_area_paint_event(event)
 
 
-class SearchDialog(QDialog):
-    """Search and replace dialog."""
+class StickyScopeArea(QWidget):
+    """Lines of the scopes enclosing the top line, frozen over the top of the
+    editor. Scopes are matched by the highlighter's `sticky_scope` pattern."""
+    max_lines = 5
 
-    def __init__(self, parent, replace_mode=False):
+    def __init__(self, editor):
+        super().__init__(editor)
+        self.editor = editor
+        self.scopes = []
+        self.setCursor(Qt.PointingHandCursor)
+        self.hide()
+
+    def find_scopes(self, pattern, block):
+        """Nesting is by indentation, or by the length of the pattern's first
+        group if it has one, like a markdown heading level."""
+        def depth(block):
+            text = block.text()
+            if block.previous().userState() > 0:  # in a multiline string, comment or code fence
+                return None
+            if pattern.groups:
+                match = pattern.match(text)
+                return len(match.group(1)) if match else None
+            text = text.expandtabs(4)
+            return len(text) - len(text.lstrip()) if text.strip() else None
+
+        while not pattern.groups and block.next().isValid() and depth(block) is None:
+            block = block.next()
+        limit = depth(block)
+        if limit is None:
+            limit = float('inf')
+        floor = 1 if pattern.groups else 0
+        scopes = []
+        block = block.previous()
+        while block.isValid() and limit > floor:
+            text = block.text()
+            level = depth(block)
+            if level is not None and level < limit and text.lstrip()[:1] not in ')]}':
+                limit = level
+                if pattern.groups or pattern.search(text):
+                    scopes.insert(0, block)
+            block = block.previous()
+        return scopes[:self.max_lines]
+
+    def refresh(self, rect=None, dy=0):
+        if rect is not None and not dy and not rect.contains(self.editor.viewport().rect()):
+            return  # a cursor blink or an edit, not a scroll
+        pattern = getattr(self.editor.highlighter, 'sticky_scope', None)
+        line_height = self.editor.fontMetrics().height()
+        self.scopes = []
+        if self.editor.sticky_scroll and pattern:
+            pattern = re.compile(pattern)
+            for _ in range(2):  # again for the line under the scopes found
+                block = self.editor.cursorForPosition(QPoint(0, len(self.scopes) * line_height)).block()
+                self.scopes = self.find_scopes(pattern, block)
+        if not self.scopes:
+            self.hide()
+            return
+        cr = self.editor.contentsRect()
+        width = self.editor.line_number_area_width() + self.editor.viewport().width()
+        self.setGeometry(cr.left(), cr.top(), width, len(self.scopes) * line_height)
+        self.show()
+        self.raise_()
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.fillRect(event.rect(), QColor(SECONDARY_COLOR))
+        line_height = self.editor.fontMetrics().height()
+        gutter = self.editor.line_number_area_width()
+        x = gutter + self.editor.contentOffset().x()
+        for row, block in enumerate(self.scopes):
+            y = row * line_height
+            if gutter:
+                painter.setPen(QColor(120, 120, 120))
+                painter.drawText(0, y, gutter - 3, line_height, Qt.AlignRight, str(block.blockNumber() + 1))
+            painter.save()
+            painter.setClipRect(gutter, y, self.width() - gutter, line_height)
+            painter.setPen(self.editor.palette().text().color())
+            block.layout().draw(painter, QPointF(x, y))
+            painter.restore()
+        text_color = system.manager.config.get('display.text_color', '#c4c4c4')
+        painter.setPen(QColor(apply_alpha_to_hex(text_color, 0.2)))
+        painter.drawLine(0, self.height() - 1, self.width(), self.height() - 1)
+
+    def mousePressEvent(self, event):
+        row = int(event.position().y()) // self.editor.fontMetrics().height()
+        if row >= len(self.scopes):
+            return
+        block = self.scopes[row]
+        self.editor.setTextCursor(QTextCursor(block))
+        self.editor.verticalScrollBar().setValue(block.firstLineNumber() - row)
+        self.editor.setFocus()
+
+
+class SearchDialog(QDialog):
+    """Search and replace dialog, switched between modes with `set_mode`."""
+
+    def __init__(self, parent):
         super().__init__(parent)
         self.setWindowFlags(
             Qt.Window
@@ -574,190 +530,105 @@ class SearchDialog(QDialog):
             | Qt.WindowCloseButtonHint
             | Qt.WindowStaysOnTopHint
         )
-        self.text_studio = parent
-        self.replace_mode = replace_mode
-
-        self.setWindowTitle("Replace" if replace_mode else "Find")
-        self.setFixedSize(450, 250 if replace_mode else 200)
+        self.editor = parent.editor
 
         layout = CVBoxLayout(self)
 
-        # Search input
         search_group = QGroupBox("Find what:")
-        search_layout = CHBoxLayout(search_group)
         self.search_input = QLineEdit()
-        search_layout.addWidget(self.search_input)
+        CHBoxLayout(search_group).addWidget(self.search_input)
         layout.addWidget(search_group)
 
-        # Replace input (if in replace mode)
-        if replace_mode:
-            replace_group = QGroupBox("Replace with:")
-            replace_layout = CHBoxLayout(replace_group)
-            self.replace_input = QLineEdit()
-            replace_layout.addWidget(self.replace_input)
-            layout.addWidget(replace_group)
+        self.replace_group = QGroupBox("Replace with:")
+        self.replace_input = QLineEdit()
+        CHBoxLayout(self.replace_group).addWidget(self.replace_input)
+        layout.addWidget(self.replace_group)
 
-        # Options
         options_group = QGroupBox("Options")
         options_layout = CVBoxLayout(options_group)
-
         self.case_sensitive = QCheckBox("Case sensitive")
         self.whole_words = QCheckBox("Whole words only")
         self.regex = QCheckBox("Regular expression")
-
         options_layout.addWidget(self.case_sensitive)
         options_layout.addWidget(self.whole_words)
         options_layout.addWidget(self.regex)
-
         layout.addWidget(options_group)
 
-        # Buttons
         button_layout = CHBoxLayout()
-
-        self.find_next_btn = QPushButton("Find Next")
-        self.find_prev_btn = QPushButton("Find Previous")
-        self.find_next_btn.clicked.connect(self.find_next)
-        self.find_prev_btn.clicked.connect(self.find_previous)
-
-        button_layout.addWidget(self.find_next_btn)
-        button_layout.addWidget(self.find_prev_btn)
-
-        if replace_mode:
-            self.replace_btn = QPushButton("Replace")
-            self.replace_all_btn = QPushButton("Replace All")
-            self.replace_btn.clicked.connect(self.replace)
-            self.replace_all_btn.clicked.connect(self.replace_all)
-            button_layout.addWidget(self.replace_btn)
-            button_layout.addWidget(self.replace_all_btn)
-
-        self.close_btn = QPushButton("Close")
-        self.close_btn.clicked.connect(self.close)
-        button_layout.addWidget(self.close_btn)
-
+        self.replace_buttons = []
+        for text, target, is_replace in (
+            ("Find Next", self.find_next, False),
+            ("Find Previous", self.find_previous, False),
+            ("Replace", self.replace, True),
+            ("Replace All", self.replace_all, True),
+            ("Close", self.close, False),
+        ):
+            btn = QPushButton(text)
+            btn.clicked.connect(target)
+            button_layout.addWidget(btn)
+            if is_replace:
+                self.replace_buttons.append(btn)
         layout.addLayout(button_layout)
 
     def set_mode(self, replace_mode):
         """Set dialog mode (find or replace)."""
-        self.replace_mode = replace_mode
         self.setWindowTitle("Replace" if replace_mode else "Find")
+        self.replace_group.setVisible(replace_mode)
+        for btn in self.replace_buttons:
+            btn.setVisible(replace_mode)
+        self.setFixedSize(450, 250 if replace_mode else 200)
 
-    def get_search_flags(self):
-        """Get search flags based on options."""
+    def _find(self, backward=False):
+        """Find the next match from the cursor, returning whether one was found."""
         flags = QTextDocument.FindFlags()
-
         if self.case_sensitive.isChecked():
             flags |= QTextDocument.FindCaseSensitively
         if self.whole_words.isChecked():
             flags |= QTextDocument.FindWholeWords
+        if backward:
+            flags |= QTextDocument.FindBackward
 
-        return flags
+        pattern = self.search_input.text()
+        if self.regex.isChecked():
+            pattern = QRegularExpression(pattern)
+            if not self.case_sensitive.isChecked():
+                pattern.setPatternOptions(QRegularExpression.CaseInsensitiveOption)
+        return self.editor.find(pattern, flags)
+
+    def _find_wrapping(self, backward=False):
+        """Find the next match, wrapping around the document."""
+        if not self.search_input.text() or self._find(backward):
+            return
+        cursor = self.editor.textCursor()
+        cursor.movePosition(QTextCursor.End if backward else QTextCursor.Start)
+        self.editor.setTextCursor(cursor)
+        self._find(backward)
 
     def find_next(self):
-        """Find next occurrence."""
-        editor = self.text_studio.editor
-        search_text = self.search_input.text()
-        if not search_text:
-            return
-
-        flags = self.get_search_flags()
-
-        if self.regex.isChecked():
-            regex = QRegularExpression(search_text)
-            if self.case_sensitive.isChecked():
-                regex.setPatternOptions(QRegularExpression.NoPatternOption)
-            else:
-                regex.setPatternOptions(QRegularExpression.CaseInsensitiveOption)
-            found = editor.find(regex, flags)
-        else:
-            found = editor.find(search_text, flags)
-
-        if not found:
-            # Wrap around to beginning
-            cursor = editor.textCursor()
-            cursor.movePosition(QTextCursor.Start)
-            editor.setTextCursor(cursor)
-
-            if self.regex.isChecked():
-                editor.find(regex, flags)
-            else:
-                editor.find(search_text, flags)
+        self._find_wrapping()
 
     def find_previous(self):
-        """Find previous occurrence."""
-        editor = self.text_studio.editor
-        search_text = self.search_input.text()
-        if not search_text:
-            return
-
-        flags = self.get_search_flags() | QTextDocument.FindBackward
-
-        if self.regex.isChecked():
-            regex = QRegularExpression(search_text)
-            if self.case_sensitive.isChecked():
-                regex.setPatternOptions(QRegularExpression.NoPatternOption)
-            else:
-                regex.setPatternOptions(QRegularExpression.CaseInsensitiveOption)
-            found = editor.find(regex, flags)
-        else:
-            found = editor.find(search_text, flags)
-
-        if not found:
-            # Wrap around to end
-            cursor = editor.textCursor()
-            cursor.movePosition(QTextCursor.End)
-            editor.setTextCursor(cursor)
-
-            if self.regex.isChecked():
-                editor.find(regex, flags)
-            else:
-                editor.find(search_text, flags)
+        self._find_wrapping(backward=True)
 
     def replace(self):
         """Replace current selection."""
-        if not self.replace_mode:
-            return
-
-        editor = self.text_studio.editor
-        cursor = editor.textCursor()
+        cursor = self.editor.textCursor()
         if cursor.hasSelection():
             cursor.insertText(self.replace_input.text())
             self.find_next()
 
     def replace_all(self):
         """Replace all occurrences."""
-        if not self.replace_mode:
+        if not self.search_input.text():
             return
 
-        editor = self.text_studio.editor
-        search_text = self.search_input.text()
-        replace_text = self.replace_input.text()
-
-        if not search_text:
-            return
-
-        # Move to beginning
-        cursor = editor.textCursor()
+        cursor = self.editor.textCursor()
         cursor.movePosition(QTextCursor.Start)
-        editor.setTextCursor(cursor)
+        self.editor.setTextCursor(cursor)
 
         count = 0
-        flags = self.get_search_flags()
-
-        if self.regex.isChecked():
-            regex = QRegularExpression(search_text)
-            if self.case_sensitive.isChecked():
-                regex.setPatternOptions(QRegularExpression.NoPatternOption)
-            else:
-                regex.setPatternOptions(QRegularExpression.CaseInsensitiveOption)
-
-            while editor.find(regex, flags):
-                cursor = editor.textCursor()
-                cursor.insertText(replace_text)
-                count += 1
-        else:
-            while editor.find(search_text, flags):
-                cursor = editor.textCursor()
-                cursor.insertText(replace_text)
-                count += 1
+        while self._find():
+            self.editor.textCursor().insertText(self.replace_input.text())
+            count += 1
 
         QMessageBox.information(self, "Replace All", f"Replaced {count} occurrences.")

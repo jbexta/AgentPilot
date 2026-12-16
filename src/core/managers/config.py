@@ -7,14 +7,15 @@ from utils.helpers import BaseManager
 
 
 class ConfigManager(BaseManager):
-    def __init__(self, system):
-        super().__init__(system)
-
     @override
     def load(self):
         sys_config = sql.get_scalar("SELECT `value` FROM `settings` WHERE `field` = 'app_config'")
+        previous_zone = getattr(self, '_loaded_zone', 'Local')
         self.clear()
         self.update(json.loads(sys_config))
+        self._loaded_zone = self.get('system.timezone', 'Local')
+        if self._loaded_zone != previous_zone:
+            self.signals.changed.emit()
 
     @override
     def save(self):

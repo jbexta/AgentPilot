@@ -10,7 +10,6 @@ class Agent(LlmMember):
     default_role = 'assistant'
     avatar_key = 'avatar_path'
     default_avatar = ':/resources/icon-agent-solid.png'
-    name_key = 'name'
     default_name = 'Assistant'
     workflow_insert_mode = 'list'
     conversational = True
@@ -20,6 +19,7 @@ class Agent(LlmMember):
     def INPUTS(self):
         return {
             'MESSAGE': Any,
+            'DELEGATE IN': Any,
             'CONFIG': {
                 'chat.sys_msg': str,
             },
@@ -54,6 +54,14 @@ class Agent(LlmMember):
         #     'Max turns': 'chat.max_turns',
         # }
 
+    async def get_messages(self):
+        held = system.manager.runs.take_held(self.workflow.context_id)
+        for text in held:
+            self.workflow.save_message('user', text, self.full_member_id())
+        if held:
+            self.refresh_display()
+        return await super().get_messages()
+
     async def system_message(self, msgs_in_system=None, response_instruction='', msgs_in_system_len=0):
         builtin_blocks = {
             'char_name': self.name,
@@ -75,28 +83,3 @@ class Agent(LlmMember):
             response_instruction = f"\n\n{response_instruction}\n\n"
 
         return formatted_sys_msg + response_instruction + message_str
-
-
-class StreamSpeaker:
-    def __init__(self, member):
-        self.member = member
-        self.previous_blocks = []  # list of tuple(block_text, audio_file_id)
-        self.chunk_chars = ['.', '?', '!', '\n', ': ', ';']  # , ',']
-        self.current_block = ''
-
-    def stream_chunk(self, chunk):
-        if chunk is None or chunk == '':
-            return
-        self.current_block += chunk
-
-        if any(c in chunk for c in self.chunk_chars):
-            self.push_block()
-
-    def finish_stream(self):
-        self.push_block()
-
-    def push_block(self):
-        if self.current_block == '':
-            return
-        self.generate_voices(self.msg_uuid, self.current_block, '')
-        self.current_block = ''

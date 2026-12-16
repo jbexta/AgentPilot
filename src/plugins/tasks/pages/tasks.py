@@ -1,36 +1,39 @@
 import asyncio
 import json
 import re
-from datetime import datetime, timezone
+from threading import Event
+from datetime import datetime, timedelta
+from plugins.tasks.schedule import START, task_zone, utc_stamp, read_stamp
 
 import qasync
 from PySide6.QtCore import QDate, QPointF, QTime, QTimer, QRect, Signal
-from PySide6.QtGui import Qt, QColor, QTextCharFormat, QFont, QIcon, QPainter, QPen, QPainterPath, QPixmap
+from PySide6.QtGui import Qt, QColor, QCursor, QTextCharFormat, QFont, QPainter, QPen, QPainterPath
 from PySide6.QtWidgets import (
     QCalendarWidget, QVBoxLayout, QLabel,
     QDialog, QFormLayout, QLineEdit, QTimeEdit, QComboBox,
-    QDialogButtonBox, QHBoxLayout, QMenu, QMessageBox, QScrollArea,
-    QWidget, QSpinBox,
+    QDialogButtonBox, QHBoxLayout, QMenu, QMessageBox, QPushButton, QScrollArea,
+    QWidget, QSpinBox, QTreeWidget, QTreeWidgetItem, QSizePolicy,
 )
 
+from plugins.projects.utils import worktrees
 from plugins.tasks.managers.tasks import STATUSES
-from plugins.workflows.utils.runs import get_run_manager
 from plugins.workflows.widgets.chat_widget import ChattableWorkflowWidget
 
 from gui.fields.text import CTextEdit
 from gui.widgets.config_db_tree import ConfigDBTree
 from gui.widgets.config_fields import ConfigFields
 from gui.widgets.config_joined import ConfigJoined
+from gui.widgets.config_side_tabs import CollapsibleSection
 from gui.widgets.config_widget import ConfigWidget
-from gui.gui_utils.helpers import auto_bake_table_item, colorize_pixmap
+from gui.gui_utils.helpers import auto_bake_table_item
 from gui.gui_utils.icon_button import IconButton
-from gui.gui_utils.layouts import CVBoxLayout
+from gui.gui_utils.layouts import CHBoxLayout, CVBoxLayout
 from utils import sql
-from utils.helpers import block_signals, apply_alpha_to_hex, display_message_box, set_module_type, exec_non_modal
+from utils.helpers import block_signals, apply_alpha_to_hex, display_message, display_message_box, set_module_type, exec_non_modal
 from gui import system
 
 STATUS_ICONS = {
-    'TODO': ':/resources/icon-dot.svg',
+    'IDLE': ':/resources/icon-dot.svg',
     'RUNNING': ':/resources/icon-run.png',
     'REVIEW': ':/resources/icon-pause.png',
     'DONE': ':/resources/icon-tick.svg',
@@ -58,9 +61,9 @@ def build_rrule(selected_date, selected_time, recurrence):
     dt = datetime(
         selected_date.year(), selected_date.month(), selected_date.day(),
         selected_time.hour(), selected_time.minute(), 0,
-        tzinfo=timezone.utc,
+        tzinfo=task_zone(),
     )
-    dtstart = f"DTSTART:{dt.strftime('%Y%m%dT%H%M%SZ')}"
+    dtstart = f"DTSTART:{utc_stamp(dt)}"
     time_str = dt.strftime('%H:%M')
 
     freq_map = {
@@ -95,9 +98,11 @@ def extract_time_from_rrule(rrule_str):
     tuple[int, int] or None
         (hour, minute) or None if not parseable.
     """
-    match = re.search(r'DTSTART:\d{8}T(\d{2})(\d{2})\d{2}Z', rrule_str)
+    match = START.search(rrule_str)
     if match:
-        return int(match.group(1)), int(match.group(2))
+        zone = task_zone()
+        dt = read_stamp(match[1], zone).astimezone(zone)
+        return dt.hour, dt.minute
     return None
 
 
@@ -145,7 +150,7 @@ class DayTimelineWidget(QWidget):
         self.update()
 
     def paintEvent(self, event):
-        from gui.style import (
+        from gui.gui_utils.style import (
             PRIMARY_COLOR, TEXT_COLOR, ACCENT_COLOR_1, ACCENT_COLOR_2,
         )
 
@@ -223,9 +228,9 @@ class DayTimelineWidget(QWidget):
             )
 
         # Now-line (only if viewing today)
-        today = datetime.now().date()
+        today = datetime.now(task_zone()).date()
         if self.selected_date == today:
-            now = datetime.now()
+            now = datetime.now(task_zone())
             now_y = (now.hour * self.HOUR_HEIGHT
                      + int(now.minute / 60.0 * self.HOUR_HEIGHT))
             now_color = QColor(ACCENT_COLOR_2)
@@ -354,10 +359,10 @@ class AddTaskDialog(QDialog):
         layout.addRow('Name:', self.name_edit)
 
         # Round current time to nearest 5 minutes
-        now = QTime.currentTime()
+        now = QTime(datetime.now(task_zone()).time())
         rounded_min = (now.minute() + 2) // 5 * 5
         if rounded_min >= 60:
-            rounded = QTime(now.hour() + 1, 0)
+            rounded = QTime((now.hour() + 1) % 24, 0)
         else:
             rounded = QTime(now.hour(), rounded_min)
         self.time_edit = QTimeEdit(rounded, self)
@@ -409,9 +414,14 @@ class CustomCalendar(QCalendarWidget):
         self.setHorizontalHeaderFormat(QCalendarWidget.SingleLetterDayNames)
 
         self.task_occurrences = {}
+        self.occurrence_times = {}
+        self._refresh = None
+        self._cancel_refresh = None
         self.set_today()
+        system.manager.config.signals.changed.connect(self.update_task_occurrences)
+        self.currentPageChanged.connect(lambda *_: self.update_task_occurrences())
 
-        from gui.style import TEXT_COLOR
+        from gui.gui_utils.style import TEXT_COLOR
         header_format = QTextCharFormat()
         transparent = QColor('#00000000')
         header_format.setBackground(transparent)
@@ -436,7 +446,7 @@ class CustomCalendar(QCalendarWidget):
 
     def set_today(self):
         """Set the calendar view to today's date and select it"""
-        today = QDate.currentDate()
+        today = QDate(datetime.now(task_zone()).date())
         self.setSelectedDate(today)
 
     def update_task_occurrences(self):
@@ -444,7 +454,24 @@ class CustomCalendar(QCalendarWidget):
         if not daemon:
             QTimer.singleShot(3000, self.update_task_occurrences)
             return
-        self.task_occurrences = daemon.list_tasks_per_day()
+        if self._refresh:
+            self._cancel_refresh.set()
+            self._refresh.cancel()
+        self._cancel_refresh = Event()
+        zone = task_zone()
+        first = datetime(self.yearShown(), self.monthShown(), 1, tzinfo=zone)
+        self._refresh = asyncio.ensure_future(self._load_month(daemon, first, zone, self._cancel_refresh))
+
+    async def _load_month(self, daemon, first, zone, cancelled):
+        from shiboken6 import isValid
+        times = {}
+        days = await asyncio.to_thread(
+            daemon.list_tasks_per_day, first - timedelta(days=7),
+            first + timedelta(days=42), zone, times=times, cancelled=cancelled)
+        if cancelled.is_set() or not isValid(self):
+            return
+        self.task_occurrences = days
+        self.occurrence_times = times
         self.updateCells()
         # Refresh diary since selectionChanged won't fire
         calendar_fields = getattr(self.parent, 'widgets', [None, None])[1]
@@ -453,7 +480,7 @@ class CustomCalendar(QCalendarWidget):
 
     def paintCell(self, painter, rect, date):
         """Customize the appearance of individual day cells"""
-        from gui.style import ACCENT_COLOR_1, TEXT_COLOR
+        from gui.gui_utils.style import ACCENT_COLOR_1, TEXT_COLOR
 
         is_selected = date == self.selectedDate()
         if is_selected:
@@ -467,7 +494,7 @@ class CustomCalendar(QCalendarWidget):
             super().paintCell(painter, rect, date)
 
         # Mark today's date with a circle
-        if date == QDate.currentDate():
+        if date == QDate(datetime.now(task_zone()).date()):
             painter.save()
             painter.setPen(QColor(TEXT_COLOR))
             painter.drawEllipse(rect.adjusted(3, 0, -4, -1))
@@ -497,6 +524,70 @@ class CustomCalendar(QCalendarWidget):
                 painter.drawEllipse(QPointF(x, y), dot_size / 2, dot_size / 2)
 
             painter.restore()
+
+
+class TaskSuggestions(QWidget):
+    """Tasks suggested by the `get_task_suggestions` block for the tree's
+    project, or for the tasks outside projects, kept until refreshed.
+    Double-click one to add it."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.parent = parent
+        self.layout = CVBoxLayout(self)
+        self.btn_refresh = IconButton(
+            parent=self,
+            icon_path=':/resources/icon-refresh.png',
+            size=18,
+            tooltip='Suggest new tasks',
+        )
+        self.btn_refresh.setProperty('class', 'plain-button')
+        self.btn_refresh.clicked.connect(lambda: self.refresh())
+        self.tree = QTreeWidget(self)
+        self.tree.setHeaderHidden(True)
+        self.tree.setRootIsDecorated(False)
+        self.tree.itemDoubleClicked.connect(self.add_suggestion)
+        self.layout.addWidget(self.tree)
+
+    def kind(self):
+        kind = self.parent.kind
+        return kind() if callable(kind) else kind
+
+    def config_key(self):
+        return f'tasks.suggestions.{self.kind()}'
+
+    def load(self):
+        self.tree.clear()
+        for suggestion in system.manager.config.get(self.config_key(), []):
+            item = QTreeWidgetItem([suggestion['name']])
+            item.setToolTip(0, suggestion['task'])
+            item.setData(0, Qt.UserRole, suggestion)
+            self.tree.addTopLevelItem(item)
+        rows_height = self.tree.topLevelItemCount() * self.tree.sizeHintForRow(0)
+        self.tree.setFixedHeight(min(200, rows_height + 2 * self.tree.frameWidth()))
+
+    @qasync.asyncSlot()
+    async def refresh(self):
+        config_key = self.config_key()
+        prefix, _, project_id = self.kind().partition(':')
+        self.btn_refresh.setEnabled(False)
+        try:
+            raw = await system.manager.blocks.compute_block_async(
+                'get_task_suggestions',
+                {'project_id': project_id if prefix == 'PROJECT' else None},
+            )
+        finally:
+            self.btn_refresh.setEnabled(True)
+        match = re.search(r'<answer>(.*?)</answer>', raw, re.DOTALL)
+        system.manager.config[config_key] = json.loads(match.group(1) if match else raw)
+        self.load()
+
+    def add_suggestion(self, item):
+        suggestion = item.data(0, Qt.UserRole)
+        self.parent.add_suggestion(suggestion['name'], suggestion['task'])
+        suggestions = system.manager.config.get(self.config_key(), [])
+        system.manager.config[self.config_key()] = [s for s in suggestions if s != suggestion]
+        self.load()
 
 
 @set_module_type('Pages')
@@ -540,9 +631,6 @@ class Page_Tasks_Settings(ConfigJoined):
             self.widgets[0].selectionChanged.connect(self.widgets[1].load)
 
         class Page_Tasks_Calendar_Widget(CustomCalendar):
-            def __init__(self, parent):
-                super().__init__(parent)
-
             def contextMenuEvent(self, event):
                 menu = QMenu(self)
                 action = menu.addAction('Add task')
@@ -567,6 +655,7 @@ class Page_Tasks_Settings(ConfigJoined):
                     size=22,
                     tooltip='Add task on this day',
                 )
+                self.add_btn.setProperty('borderless', True)
                 self.add_btn.clicked.connect(self.add_task_for_date)
                 header_layout.addWidget(self.add_btn)
                 header_layout.addStretch(1)
@@ -616,7 +705,8 @@ class Page_Tasks_Settings(ConfigJoined):
                         SELECT
                             id,
                             name,
-                            config
+                            config,
+                            uuid
                         FROM tasks
                         WHERE uuid IN (
                             {','.join('?' * len(task_ids_on_date))}
@@ -624,13 +714,14 @@ class Page_Tasks_Settings(ConfigJoined):
                     """, task_ids_on_date)
 
                 timeline_tasks = []
-                for task_id, task_name, task_config in tasks_data:
+                for task_id, task_name, task_config, uuid in tasks_data:
                     task_config = json.loads(task_config)
                     rrule = task_config.get('rrule', '')
                     time_expr = task_config.get(
                         'time_expression', ''
                     )
-                    parsed = extract_time_from_rrule(rrule)
+                    local = self.parent.widgets[0].occurrence_times.get((calendar_date, uuid))
+                    parsed = (local.hour, local.minute) if local else extract_time_from_rrule(rrule)
                     hour, minute = parsed if parsed else (0, 0)
                     duration = task_config.get('duration', 60)
                     timeline_tasks.append({
@@ -650,9 +741,9 @@ class Page_Tasks_Settings(ConfigJoined):
                 )
 
                 # Auto-scroll
-                today = datetime.now().date()
+                today = datetime.now(task_zone()).date()
                 if calendar_date == today:
-                    scroll_hour = datetime.now().hour
+                    scroll_hour = datetime.now(task_zone()).hour
                 elif timeline_tasks:
                     scroll_hour = timeline_tasks[0]['hour']
                 else:
@@ -679,20 +770,31 @@ class Page_Tasks_Settings(ConfigJoined):
                 config = json.loads(config_json)
                 rrule = config.get('rrule', '')
 
-                new_time = f'{hour:02d}{minute:02d}00'
-                rrule = re.sub(
-                    r'(DTSTART:\d{8}T)\d{6}(Z)',
-                    rf'\g<1>{new_time}\2',
-                    rrule,
-                )
-
-                time_str = f'{hour:02d}:{minute:02d}'
-                time_expr = config.get('time_expression', '')
-                time_expr = re.sub(
-                    r'\d{2}:\d{2}', time_str, time_expr,
-                )
-
-                system.manager.tasks.set_schedule(task_id, rrule, time_expr, duration)
+                zone = task_zone()
+                match = START.search(rrule)
+                if not match:
+                    return
+                origin = task_zone(config.get('schedule_zone') or ('UTC' if match[1].endswith('Z') else 'Local'))
+                start = read_stamp(match[1], origin).astimezone(origin)
+                day = self.timeline.selected_date
+                target = datetime(day.year, day.month, day.day, hour, minute, tzinfo=zone)
+                origin_time = target.astimezone(origin)
+                task_uuid = sql.get_scalar("SELECT uuid FROM tasks WHERE id = ?", (task_id,))
+                occurrence = self.parent.widgets[0].occurrence_times.get((day, task_uuid))
+                if occurrence and (hour, minute) == (occurrence.hour, occurrence.minute):
+                    sql.execute("UPDATE tasks SET config=json_set(config, '$.duration', ?) WHERE id=?",
+                                (duration, task_id))
+                    self.parent.parent.widgets[1].on_edited()
+                    return
+                day_shift = (origin_time.date() - occurrence.astimezone(origin).date()
+                             if occurrence else timedelta())
+                updated = (start + day_shift).replace(hour=origin_time.hour, minute=origin_time.minute, second=0)
+                rrule = START.sub('DTSTART:' + utc_stamp(updated), rrule)
+                for field, value in (('BYHOUR', updated.hour), ('BYMINUTE', updated.minute)):
+                    rrule = re.sub(rf'{field}=\d+(?=;|$)', f'{field}={value}', rrule)
+                time_expr = re.sub(r'\d{2}:\d{2}', origin_time.strftime('%H:%M'),
+                                   config.get('time_expression', ''))
+                system.manager.tasks.set_schedule(task_id, rrule, time_expr, duration, zone=origin)
 
                 scheduled_tasks = self.parent.parent.widgets[1]
                 scheduled_tasks.on_edited()
@@ -716,13 +818,13 @@ class Page_Tasks_Settings(ConfigJoined):
                 scheduled_tasks = self.parent.parent.widgets[1]
                 manager = system.manager.tasks
                 task_id = manager.add(name=name)
-                manager.set_schedule(task_id, rrule_str, time_expression, duration)
+                manager.set_schedule(task_id, rrule_str, time_expression, duration, zone=task_zone())
 
                 scheduled_tasks.load(select_id=task_id)
                 scheduled_tasks.on_edited()
 
     class Page_Scheduled_Tasks(ConfigDBTree):
-        """Every task, those of other kinds (e.g. `PROJECT:1:Issues`) grouped
+        """Every task, those of other kinds (e.g. `PROJECT:1`) grouped
         under their kind; or, given another `kind`, just the tasks of it."""
         def __init__(self, parent, kind='SCHEDULED', folder_key='tasks_scheduled'):
             is_main = kind == 'SCHEDULED'
@@ -739,21 +841,23 @@ class Page_Tasks_Settings(ConfigJoined):
                         parent_id
                         {", CASE WHEN kind = :kind THEN '' ELSE kind END" if is_main else ''}
                     FROM tasks
+                    LEFT JOIN (
+                        WITH RECURSIVE chats(task_id, context_id) AS (
+                            SELECT CAST(substr(kind, 6) AS INTEGER), id FROM contexts WHERE kind LIKE 'TASK:%'
+                            UNION ALL
+                            SELECT chats.task_id, c.id FROM contexts c JOIN chats ON c.parent_id = chats.context_id
+                        )
+                        SELECT task_id, MAX(m.unix) AS last_user_msg
+                        FROM chats JOIN contexts_messages m ON m.context_id = chats.context_id
+                        WHERE m.role = 'user'
+                        GROUP BY task_id
+                    ) recent ON recent.task_id = tasks.id
                     {'' if is_main else 'WHERE kind = :kind'}
                     ORDER BY
                         kind != :kind,
-                        replace(replace(kind, ':Todo', ''), ':Issues', ''),
-                        CASE WHEN kind LIKE '%:Todo' THEN 0 WHEN kind LIKE '%:Issues' THEN 1 ELSE 2 END,
-                        CASE status
-                            WHEN 'REVIEW' THEN 0
-                            WHEN 'RUNNING' THEN 1
-                            WHEN 'FAILED' THEN 2
-                            WHEN 'TODO' THEN 3
-                            WHEN 'SCHEDULED' THEN 4
-                            WHEN 'RECURRING' THEN 5
-                            ELSE 6
-                        END,
-                        pinned DESC, ordr, name COLLATE NOCASE""",
+                        kind,
+                        status = 'DONE',
+                        pinned DESC, MAX(COALESCE(recent.last_user_msg, 0), tasks.unix) DESC, id DESC""",
                 schema=[
                     {
                         'text': 'Tasks',
@@ -772,7 +876,7 @@ class Page_Tasks_Settings(ConfigJoined):
                         'text': 'Status',
                         'key': 'status',
                         'type': str,
-                        'width': 120,
+                        'visible': False,
                     },
                     {
                         'text': 'RRule',
@@ -794,19 +898,48 @@ class Page_Tasks_Settings(ConfigJoined):
                 folder_key=folder_key,
                 kind=kind,
                 group_by_kind=is_main,
-                kind_folder_key=lambda row_kind: f'{row_kind.lower()}:task',
+                kind_folder_key=lambda row_kind: f'{row_kind.lower()}:tasks_scheduled',
                 readonly=False,
                 layout_type='horizontal',
                 config_widget=self.Task_Config_Widget(self),
                 default_item_icon=':/resources/icon-tasks-small.png',
                 support_item_nesting=True,
                 notify_unread=True,
+                collapsible_tree=True,
+                collapsed_buttons_noun='task',
             )
-            self.splitter.setSizes([400, 1000])
+            if not system.manager.config.get(self.tree_collapsed_key, False):
+                self.splitter.setSizes([400, 1000])
+            self.suggestions = TaskSuggestions(parent=self)
+            suggestions_section = CollapsibleSection(self, 'Suggestions', self.suggestions)
+            btn_refresh = self.suggestions.btn_refresh
+            suggestions_section.title_label_layout.addWidget(btn_refresh)
+            btn_refresh.hide()
+            suggestions_section.enterEvent = lambda e: btn_refresh.show()
+            suggestions_section.leaveEvent = lambda e: btn_refresh.hide()
+            suggestions_section.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
+            self.tree_layout.addWidget(suggestions_section)
 
         def load(self, *args, **kwargs):
             super().load(*args, **kwargs)
             self.apply_status_icons(self.tree.items_mapping.values())
+            self.suggestions.load()
+
+        def add_suggestion(self, name, task):
+            kind = self.kind() if callable(self.kind) else self.kind
+            self._editing_manager = True
+            try:
+                task_id = self.manager.add(name, task=task, kind=kind)
+            finally:
+                self._editing_manager = False
+            self.load(select_id=task_id)
+
+        def add_item(self, **kwargs):
+            self.adding_subtask = kwargs.get('parent_id') is not None
+            super().add_item(**kwargs)
+            if self.run_new_item and self.get_selected_item_id() == sql.get_scalar(
+                    "SELECT seq FROM sqlite_sequence WHERE name = 'tasks'"):
+                self.config_widget.chat.on_send_message()
 
         def reload_current_row(self):
             super().reload_current_row()
@@ -820,10 +953,7 @@ class Page_Tasks_Settings(ConfigJoined):
                     status = item.text(2)
                     icon_path = STATUS_ICONS.get(status)
                     if icon_path:
-                        item.setIcon(0, QIcon(colorize_pixmap(QPixmap(icon_path))))
-                    if status in ('TODO', 'DONE'):
-                        item.setText(2, '')
-                    item.setFirstColumnSpanned(status in ('TODO', 'DONE'))
+                        self.tree.set_colorized_icon(item, icon_path)
                     item_id = item.data(0, Qt.UserRole)['id']
                     if status == 'DONE':
                         done_ids.add(item_id)
@@ -852,7 +982,17 @@ class Page_Tasks_Settings(ConfigJoined):
                 self.parent.widgets[0].load()
 
         def on_manager_changed(self):
-            super().on_manager_changed()
+            selected_id = self.get_selected_item_id()
+            if (selected_id and self.isVisible() and not self._editing_manager
+                    and selected_id not in getattr(self.tree, '_disabled_ids', ())
+                    and sql.get_scalar("SELECT status FROM tasks WHERE id = ?", (selected_id,)) == 'DONE'):
+                with block_signals(self.tree):
+                    self.tree.setCurrentItem(None)
+                self.init_select = False  # keeps the scroll position instead of selecting the first row
+                self.load()
+                self.init_select = True
+            else:
+                super().on_manager_changed()
             self.reload_calendar()
             if self.get_selected_item_id():
                 self.config_widget.refresh_from_db()
@@ -872,43 +1012,59 @@ class Page_Tasks_Settings(ConfigJoined):
             dlg.setWindowTitle(title)
             dlg.setFixedWidth(520)
             name_edit = QLineEdit(dlg)
-            task_edit = CTextEdit(dlg, enhancement_key='task')
+            task_edit = CTextEdit(dlg)
             task_edit.setPlaceholderText("What's the task?")
-            buttons = QDialogButtonBox(
-                QDialogButtonBox.Ok | QDialogButtonBox.Cancel, dlg,
-            )
-            ok_btn = buttons.button(QDialogButtonBox.Ok)
-            ok_btn.setText('Create')
-            for btn in buttons.buttons():
-                btn.setIcon(QIcon())
-            ok_btn.setEnabled(False)
+            buttons = CHBoxLayout()
+            buttons.setSpacing(8)
+            buttons.addStretch(1)
+            create_btns = []
+            for text, code in (('Cancel', QDialog.Rejected), ('Create', QDialog.Accepted), ('Create and Run', 2)):
+                btn = QPushButton(text, dlg)
+                btn.setProperty('class', 'dialog-button')
+                btn.setProperty('primary', code != QDialog.Rejected)
+                btn.setAutoDefault(False)
+                btn.setDefault(code == QDialog.Accepted)
+                btn.clicked.connect(lambda _=False, c=code: dlg.done(c))
+                buttons.addWidget(btn)
+                if code != QDialog.Rejected:
+                    create_btns.append(btn)
+            def update_buttons():
+                has_text = bool(name_edit.text().strip() or task_edit.toPlainText().strip())
+                for btn in create_btns:
+                    btn.setEnabled(has_text)
+            update_buttons()
             for edit in (name_edit, task_edit):
-                edit.textChanged.connect(lambda *_: ok_btn.setEnabled(bool(
-                    name_edit.text().strip()
-                    or task_edit.toPlainText().strip()
-                )))
-            buttons.accepted.connect(dlg.accept)
-            buttons.rejected.connect(dlg.reject)
+                edit.textChanged.connect(update_buttons)
             title_lbl = QLabel(title, dlg)
-            title_lbl.setObjectName('newProjectTitle')
+            title_lbl.setObjectName('newItemTitle')
             layout = CVBoxLayout(dlg)
             layout.setContentsMargins(24, 20, 24, 20)
             layout.addWidget(title_lbl)
             layout.addSpacing(16)
-            for text, edit in (('Name', name_edit), ('Task', task_edit)):
+            fields = [('Name', name_edit), ('Task', task_edit)]
+            project_combo = None
+            if self.kind == 'SCHEDULED' and not self.adding_subtask:
+                project_combo = QComboBox(dlg)
+                project_combo.addItem('None', None)
+                for project_id, project_name in sql.get_results("SELECT id, name FROM projects ORDER BY name"):
+                    project_combo.addItem(project_name, f'PROJECT:{project_id}')
+                fields.append(('Project', project_combo))
+            for text, edit in fields:
                 label = QLabel(text, dlg)
-                label.setProperty('class', 'new-project-label')
+                label.setProperty('class', 'new-item-label')
                 layout.addWidget(label)
                 layout.addSpacing(6)
                 layout.addWidget(edit)
                 layout.addSpacing(14)
             layout.addSpacing(4)
-            layout.addWidget(buttons)
-            if exec_non_modal(dlg) != QDialog.Accepted:
+            layout.addLayout(buttons)
+            result = exec_non_modal(dlg)
+            self.run_new_item = result == 2
+            if result == QDialog.Rejected:
                 return None
             task = task_edit.toPlainText().strip()
             name = name_edit.text().strip() or ' '.join(task.split())[:50]
-            return {'name': name, 'task': task}
+            return {'name': name, 'task': task, 'kind': project_combo and project_combo.currentData()}
 
         def update_name(self):
             pass  # the task name is the chat title, not the workflow name
@@ -924,16 +1080,22 @@ class Page_Tasks_Settings(ConfigJoined):
             name = sql.get_scalar("SELECT name FROM tasks WHERE id = ?", (item_id,))
             self.config_widget.chat.set_chat_title(name)
 
-        def on_context_menu(self, menu):
+        def context_menu_items(self):
             task_id = self.get_selected_item_id()
             if task_id is None:
-                return
-            status_menu = menu.addMenu('Set Status')
-            for status in STATUSES:
-                action = status_menu.addAction(
-                    QIcon(colorize_pixmap(QPixmap(STATUS_ICONS[status]))), status)
-                action.triggered.connect(
-                    lambda _, s=status: self.manager.set_item_status(task_id, s))
+                return []
+            return [{
+                'text': 'Set Status',
+                'submenu': [
+                    {
+                        'text': status,
+                        'icon_path': STATUS_ICONS[status],
+                        'target': lambda _=False, s=status:
+                            self.manager.set_item_status(task_id, s),
+                    }
+                    for status in STATUSES
+                ],
+            }]
 
         def on_cell_edited(self, item):
             col_indx = self.tree.currentColumn()
@@ -1018,7 +1180,7 @@ class Page_Tasks_Settings(ConfigJoined):
                     config = super().get_config()
                 else:  # keep the task's workflow, not the other chat's
                     config = {**stored, **self.description.get_config()}
-                for key in ('rrule', 'time_expression', 'duration'):
+                for key in ('rrule', 'time_expression', 'duration', 'schedule_zone'):
                     if key in stored:
                         config[key] = stored[key]
                     else:
@@ -1050,8 +1212,9 @@ class Page_Tasks_Settings(ConfigJoined):
                 self.description.load_config({
                     'task': stored.get('task', ''),
                     'time_expression': stored.get('time_expression', ''),
-                    'use_template': stored.get('use_template', True),
-                    'speed': stored.get('speed', 1.0),
+                    'use_template': stored.get('use_template', False),
+                    'new_worktree': stored.get('new_worktree', False),
+                    'worktree_base': stored.get('worktree_base', worktrees.BASES[0]),
                 })
 
             def load(self):
@@ -1067,7 +1230,7 @@ class Page_Tasks_Settings(ConfigJoined):
 
             class Task_Description(ConfigFields):
                 def __init__(self, parent):
-                    super().__init__(parent=parent)
+                    super().__init__(parent=parent, flow_rows=True)
                     self.schema = [
                         {
                             'text': 'When',
@@ -1075,7 +1238,7 @@ class Page_Tasks_Settings(ConfigJoined):
                             'type': str,
                             'default': '',
                             'stretch_x': True,
-                            'placeholder_text': 'When it runs, e.g. "every weekday at 9am"',
+                            'placeholder': 'When it runs, e.g. "every weekday at 9am"',
                             'label_position': None,
                         },
                         {
@@ -1086,28 +1249,35 @@ class Page_Tasks_Settings(ConfigJoined):
                             'num_lines': 5,
                             'stretch_x': True,
                             'stretch_y': True,
-                            'placeholder_text': 'What is the task?',
+                            'placeholder': 'What is the task?',
                             'label_position': None,
                             'wrap_text': True,
                         },
                         {
-                            'text': 'Use template',
+                            'text': 'Use Template',
                             'key': 'use_template',
                             'type': bool,
-                            'default': True,
+                            'default': False,
                             'tooltip': 'Send the task with the `Task template` setting, otherwise send the task text as it is',
                             'row_key': 'options',
                         },
                         {
-                            'text': 'Speed',
-                            'key': 'speed',
-                            'type': float,
-                            'style': 'slider',
-                            'minimum': 0.1,
-                            'maximum': 1.0,
-                            'step': 0.1,
-                            'default': 1.0,
-                            'tooltip': 'Below 1.0, waits (1 - speed) * 10 seconds after each workflow member',
+                            'text': 'New Worktree',
+                            'key': 'new_worktree',
+                            'type': bool,
+                            'default': False,
+                            'tooltip': "Run each of the task's chats in its own git worktree of the project, on its own branch",
+                            'row_key': 'options',
+                        },
+                        {
+                            'text': 'Branch From',
+                            'key': 'worktree_base',
+                            'type': worktrees.BASES,
+                            'default': worktrees.BASES[0],
+                            'tooltip': (
+                                'Where new worktrees start. Working tree: the project as it is, uncommitted changes '
+                                'included. Last commit: the current branch. Default branch: the remote\'s default branch'
+                            ),
                             'row_key': 'options',
                         },
                     ]
@@ -1117,6 +1287,19 @@ class Page_Tasks_Settings(ConfigJoined):
                     self.time_expression_wgt.widget.editingFinished.connect(
                         self.parent.apply_time_expression
                     )
+                    self.options = self.layout.itemAt(self.layout.count() - 1).layout()
+                    self.options_height = self.options.sizeHint().height()
+
+                def resizeEvent(self, event):
+                    """Move the splitter by however much the options row
+                    grows or shrinks as it wraps."""
+                    super().resizeEvent(event)
+                    height = self.options.heightForWidth(self.width())
+                    delta = height - self.options_height
+                    if delta:
+                        self.options_height = height
+                        top, bottom = self.parent.splitter.sizes()
+                        self.parent.splitter.setSizes([top + delta, max(0, bottom - delta)])
 
             class Task_Chat(ChattableWorkflowWidget):
                 """The task's workflow above its latest chat. The task text is
@@ -1135,6 +1318,41 @@ class Page_Tasks_Settings(ConfigJoined):
                     )
                     self.goto_context(context_id)
 
+                def show_worktree_menu(self):
+                    context_id = self.workflow.context_id
+                    worktree = worktrees.get(context_id)
+                    if worktree is None:
+                        return
+                    menu = QMenu(self)
+                    menu.addAction(f"Branch: {worktree['branch']}").setEnabled(False)
+                    menu.addSeparator()
+                    for text, action in (
+                        ('Apply Changes', lambda: worktrees.apply(worktree)),
+                        ('Merge', lambda: worktrees.merge(worktree)),
+                        ('Squash Merge', lambda: worktrees.merge(worktree, squash=True)),
+                        ('Remove', lambda: worktrees.remove_from_chat(context_id)),
+                    ):
+                        menu.addAction(text, lambda t=text, a=action: self.worktree_action(t, a))
+                    menu.exec(QCursor.pos())
+
+                @qasync.asyncSlot()
+                async def worktree_action(self, text, action):
+                    if text == 'Remove' and display_message_box(
+                        icon=QMessageBox.Warning,
+                        title='Remove Worktree',
+                        text="Remove the worktree and its branch? Changes not applied or merged are lost.",
+                        buttons=QMessageBox.Yes | QMessageBox.No,
+                    ) != QMessageBox.Yes:
+                        return
+                    try:
+                        conflicts = await action()
+                    except (RuntimeError, OSError) as e:
+                        display_message(str(e), 'Error')
+                        return
+                    display_message(f'{text}: done.' + (
+                        ' Resolve the conflicts in:\n' + '\n'.join(conflicts) if conflicts else ''), 'Worktree')
+                    self.input_widget.update_for_next_member()
+
                 def resize_for_context(self):
                     """Shrink to the header and input while the chat is
                     empty, giving the task text the space."""
@@ -1145,8 +1363,13 @@ class Page_Tasks_Settings(ConfigJoined):
                     if is_minimal == self.is_minimal:
                         return
                     self.is_minimal = is_minimal
+                    size_policy = self.member_bar.sizePolicy()
+                    size_policy.setRetainSizeWhenHidden(is_minimal)
+                    self.member_bar.setSizePolicy(size_policy)
+                    description = self.parent.description
+                    wrapped = description.options_height - description.options.sizeHint().height()
                     self.parent.splitter.setSizes(
-                        [10000, 0] if is_minimal else [120, 800]
+                        [10000, 0] if is_minimal else [120 + wrapped, 800]
                     )
 
                 class ChatInputWidget(ChattableWorkflowWidget.ChatInputWidget):
@@ -1158,8 +1381,15 @@ class Page_Tasks_Settings(ConfigJoined):
                             tooltip='New chat',
                         )
                         self.btn_new_chat.clicked.connect(parent.new_chat)
+                        self.btn_worktree = IconButton(
+                            parent=self,
+                            icon_path=':/resources/icon-split.png',
+                            tooltip='Worktree',
+                        )
+                        self.btn_worktree.clicked.connect(parent.show_worktree_menu)
                         new_chat_layout = CVBoxLayout()
                         new_chat_layout.addStretch()
+                        new_chat_layout.addWidget(self.btn_worktree)
                         new_chat_layout.addWidget(self.btn_new_chat)
                         self.layout.insertLayout(2, new_chat_layout)  # after the run button
 
@@ -1167,21 +1397,28 @@ class Page_Tasks_Settings(ConfigJoined):
                         workflow = self.parent.workflow
                         has_messages = bool(workflow and workflow.message_history.messages)
                         self.btn_new_chat.setVisible(has_messages and workflow.context_id is not None)
+                        self.btn_worktree.setVisible(bool(workflow and worktrees.get(workflow.context_id)))
                         if has_messages:
                             super().update_for_next_member()
                             return
                         self.set_non_user_mode()
                         self.send_button.set_style_mode(joined=False)
-                        self.send_button.update_icon(is_generating=False)
+                        self.parent.refresh_run_state()
 
                 @qasync.asyncSlot()
                 async def on_send_message(self, restore_scroll_pos=None):
-                    if self.workflow.message_history.messages or get_run_manager().is_running(self.workflow.context_id):
-                        super().on_send_message(restore_scroll_pos)
-                        return
                     task_id = self.parent.task_id
                     manager = system.manager.tasks
-                    context_id, continuing = manager.prepare_context(task_id)
+                    started = self.workflow.message_history.messages or system.manager.runs.is_running(self.workflow.context_id)
+                    context_id, continuing = (self.workflow.context_id, True) if started else manager.prepare_context(task_id)
+                    try:
+                        await manager.ensure_worktree(task_id, context_id)
+                    except (RuntimeError, OSError) as e:
+                        display_message(f'Could not create the worktree:\n{e}', 'Error')
+                        return
+                    if started:
+                        super().on_send_message(restore_scroll_pos)
+                        return
                     self.goto_context(context_id)
                     self.set_minimal(False)
                     user_member_id = manager.first_user_member_id(self.workflow)

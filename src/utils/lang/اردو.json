@@ -44,7 +44,7 @@
     "Effort": "محنت",
     "Max budget": "زیادہ سے زیادہ بجٹ",
     "Stop the turn once it costs this many USD.": "جب باری کی لاگت اتنے USD ہو جائے تو اسے روک دیں۔",
-    "Force subscription login": "سبسکرپشن لاگ اِن لازمی کریں",
+    "Use subscription login": "سبسکرپشن لاگ اِن لازمی کریں",
     "Ignore API keys and bill your own Claude subscription login instead.": "API کیز کو نظر انداز کریں اور اس کے بجائے اپنی Claude سبسکرپشن پر بل کریں۔",
     "Verbatim prompts": "لفظ بہ لفظ پرامپٹس",
     "Send prompts as written: no @path file expansion or slash commands.": "پرامپٹس جیسے لکھے ہیں ویسے ہی بھیجیں: نہ @path فائل کی توسیع، نہ سلیش کمانڈز۔",

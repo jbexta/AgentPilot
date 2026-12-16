@@ -6,48 +6,48 @@ config:
   avatar_path: ''
   description: ''
   members:
-  - id: '7'
-    linked_id: null
-    loc_x: 110
-    loc_y: 51
-    width: 450.0
-    height: 350.0
-    config:
-      _TYPE: user
-      name: You
   - id: '8'
     linked_id: null
-    loc_x: 217
-    loc_y: 56
+    loc_x: 238
+    loc_y: 108
     width: 450.0
     height: 350.0
     config:
       chat.force_subscription: true
       chat.strict_mcp: false
+      chat.share_session: true
+      chat.file_rewind: false
       chat.claude_model: ''
       chat.permission_mode: auto
       chat.effort: medium
       chat.verbatim_prompts: false
       chat.sys_msg_mode: APPEND
-      chat.sys_msg: ''
+      chat.sys_msg: '{{ operating_in_agentpilot }}'
       builtin_tools.bash: true
       builtin_tools.read: true
       builtin_tools.write: true
       builtin_tools.edit: true
+      builtin_tools.agent: true
       builtin_tools.glob: true
       builtin_tools.grep: true
       builtin_tools.webfetch: true
       builtin_tools.websearch: true
       custom_tools.data:
       - folder:Application
-      hooks.data:
-      - entity: apply_code_changes:blocks:01989eea-203f-424d-a8fc-456e1535378f
-        event: Stop
-        matcher: ''
+      hooks.data: []
       _format_block_keys:
       - chat.sys_msg
       _TYPE: claude_code
       name: Claude_code
+  - id: '11'
+    linked_id: null
+    loc_x: 30
+    loc_y: 129
+    width: 450.0
+    height: 350.0
+    config:
+      _TYPE: user
+      name: You
   inputs: []
   options:
     autorun: true

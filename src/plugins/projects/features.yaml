@@ -1,0 +1,666 @@
+desc: A page with a tree of projects and folders, and the selected project's view
+  beside it.
+Application project:
+  desc: The app's own Application project is first in the tree, and opens as an
+    Application project.
+New project:
+  desc: The Add button opens a dialog to create an empty project, or clone a repository,
+    in the default projects directory.
+  defaults:
+    desc: The dialog opens empty, in Create mode, with the general project type
+      and Create disabled.
+  clone mode:
+    desc: Clone mode shows a repository URL field and fills in the name from the
+      URL. Switching back to empty hides it again.
+  cancel:
+    desc: Cancel closes the dialog without adding a project.
+  name validation:
+    desc: A name with slashes shows an error. A valid name enables Create.
+  create:
+    desc: Create makes the project's folder, adds the project with that working
+      directory and type, and selects it.
+  name already exists:
+    desc: A name that's already a folder in the projects directory shows an error.
+  location:
+    desc: The location line shows where the project's folder will be made, with
+      the home folder shortened to `~`.
+  name typed by hand is kept:
+    desc: Once the name has been typed, changing the repository URL no longer
+      replaces it.
+  clone:
+    desc: Clone runs `git clone` into the projects directory, showing its progress,
+      then adds the project at the cloned folder and selects it.
+  clone failure:
+    desc: When the clone fails, the dialog stays open with git's error, and the
+      fields can be edited again.
+  new project type:
+    desc: The type list ends with `< NEW >`, which opens the New Project Type dialog
+      and keeps the previous type picked.
+  new project type added:
+    desc: Creating a new project type adds it to the list, selected.
+  new project type replaced:
+    desc: Creating another new project type replaces the one added before.
+New project type dialog:
+  desc: Asks for the name or a description of a new project type, to be created
+    by an agent.
+  needs a name or description:
+    desc: Create is disabled until a name or a description is typed.
+  cancel:
+    desc: Cancel closes the dialog and leaves the type list as it was.
+Project view:
+  loads the project:
+    desc: Selecting a project loads its type's view on the Chat tab, with its path
+      field and Files tree at the project's folder.
+  tab kept between projects:
+    desc: The selected tab stays selected when switching between projects, even
+      ones of different types.
+  unknown type:
+    desc: A project whose type module doesn't exist shows a warning and opens as
+      a General project.
+  path edited:
+    desc: Editing the Path field saves the project's working directory and moves
+      the Files tree to it.
+Project type:
+  switch to website:
+    desc: Picking Website from the type menu saves the type and swaps the view,
+      keeping the project selected.
+  switch back to general:
+    desc: Picking General from the type menu saves the type and swaps the view back.
+Chats:
+  new chat:
+    desc: New chat adds a chat to the project and selects it.
+  empty draft is reused:
+    desc: New chat doesn't add another chat while the last one is still empty.
+  belong to their project:
+    desc: Each chat is tied to its project, and chats that don't exist are left
+      out.
+  group by file:
+    desc: The Group by file button adds folders above the chats, for the folders
+      and files their agents edited, each holding the chats that edited it. It
+      also shows the Group directories button.
+  group directories:
+    desc: Group directories flattens the file folders to one per file name.
+  chats that edited a file:
+    desc: A file's 'Show chats that edited' menu item shows only the chats that
+      edited it, with an 'All chats' button that shows them all again.
+Project tasks:
+  desc: The Tasks tab lists the project's tasks, which are also listed on the Tasks
+    page.
+  add task:
+    desc: The Tasks tab's Add button asks for a task's name and adds it to the project's
+      tasks.
+  cancel add:
+    desc: Cancelling the name adds nothing.
+Project blocks:
+  desc: The Blocks tab lists the blocks of the project, with the block maps below
+    them.
+  add block:
+    desc: The Add button adds a block to the project, listed only in its own project.
+  block maps without maps:
+    desc: Write says there are no block maps to write when none are set.
+  block maps confirm:
+    desc: Write asks to confirm writing the block maps, naming how many. No writes
+      nothing.
+Folders:
+  add:
+    desc: The New Folder button asks for a name and adds the folder to the tree.
+  delete:
+    desc: The Delete button removes the selected folder after confirmation.
+Project tabs:
+  desc: Every tab of a project's view opens, and its widgets work.
+Delete project:
+  cancel:
+    desc: The delete box names the project and its folder, with deleting the folder
+      unticked. Cancel keeps both.
+  with its folder:
+    desc: Ticking the folder option deletes the project's row and its folder on
+      disk.
+  folder can't be deleted:
+    desc: There is no option to delete the folder when it's missing, or when it
+      holds the app itself.
+Project types:
+  desc: Project type modules decide a project's view. Each is a module of the
+    Project_types type, listed in the type menu.
+  General:
+    desc: A path and type header, Files and Context side tabs, and Chat, Tasks,
+      Skills, Blocks and Plans tabs.
+  Python:
+    desc: A General project with a Metrics side tab. Application and Plugin
+      projects are Python projects.
+  Plugin:
+    desc: Each plugin of the app's source gets a Plugin project under the Agent
+      Pilot project, viewed like a Python project.
+  Metrics:
+    desc: Python projects get a Metrics side tab, which shows each function's
+      cyclomatic complexity under its folders, file and class, for all the Python
+      under the project's folder. Application projects skip the vendored litellm.
+    highest beneath:
+      desc: Folders, files and classes show the highest score beneath them, coloured
+        by grade, sorted highest first.
+    size and nesting:
+      desc: Each function also shows its length in lines (LOC) and its deepest
+        nesting of blocks (Max depth).
+    churn and hotspots:
+      desc: Each file shows its churn, the commits to it in the last 90 days from
+        git, and each function its hotspot, its file's churn times its complexity.
+        Without git history the status says so and both are left empty.
+    calculated when shown:
+      desc: Scores are calculated off the main thread the first time the tab is
+        shown for a project, and again with the refresh button.
+    open function:
+      desc: Double-clicking a function opens its file at its line in the Files tab.
+    unparsable files:
+      desc: A file that doesn't parse is shown in red, with the error as its tooltip.
+  Website:
+    desc: A General project with a Stack, Port and HTTPS header, a run button, a
+      Preview side tab and an Output tab.
+    view:
+      desc: The header has the stack picker (Auto first), the port and HTTPS fields
+        and the run button. The side tabs are Files, Preview, Context; the bottom
+        tabs end with Output.
+    run:
+      desc: The run button starts the stack's services in the project folder, prints
+        their output in the Output tab, turns into a Stop button, and shows the
+        site in the Preview once its port accepts connections.
+    stop:
+      desc: The Stop button stops the services and turns back into the run button.
+    run without a path:
+      desc: Running a project whose folder doesn't exist only prints 'Set a project
+        path first'.
+    stack unavailable:
+      desc: When the chosen stack is missing something, such as npm, running prints
+        and shows what's missing and starts nothing.
+    switching folder stops services:
+      desc: Loading the project with another working directory stops the running
+        services.
+    preview:
+      desc: The address bar shows the stack's preview url. Enter or the reload button
+        loads it, or reloads it if it's already shown. An empty address shows a
+        blank page.
+    preview follows the server:
+      desc: While waiting for a server, a local url it prints with another port
+        becomes the preview's address.
+    preview trusts local certificates:
+      desc: The HTTPS proxy's self-signed certificate is accepted for localhost and
+        127.0.0.1 only.
+    preview url:
+      desc: A project's preview url comes from its stack and port, using https when
+        HTTPS is ticked. An Auto stack is detected, a chosen one is used as is.
+  Android:
+    desc: A General project with run and stop buttons, a Preview side tab mirroring
+      a device, and Logcat and Output tabs.
+    view:
+      desc: The header has run and stop buttons. The side tabs are Files, Preview,
+        Context, and the bottom tabs end with Logcat and Output.
+    run:
+      desc: The run button shows the Output tab and builds and installs the app with
+        the project's Gradle wrapper, printing Gradle's output and exit code. A
+        failed build stops there.
+    run launches the app:
+      desc: After a successful install, the app is launched on the device, and the
+        Preview and Logcat follow it.
+    run without a path:
+      desc: Running a project whose folder doesn't exist only prints 'Set a project
+        path first'.
+    gradle already running:
+      desc: Running while Gradle is still running prints 'Gradle is already running'.
+    stop:
+      desc: The stop button force-stops the app on the device.
+    devices:
+      desc: The device list shows the connected emulators or physical devices, by
+        the Emulator and Device options, then 'Start emulator' entries for each
+        emulator. The refresh button lists them again.
+    no device:
+      desc: Without a device, the preview shows why, such as no emulators or no
+        adb, and device actions fail with 'No Android device connected'.
+    start emulator:
+      desc: Choosing a 'Start emulator' entry starts it and selects its device once
+        it connects.
+    nav buttons:
+      desc: The back, home and recents buttons press those keys on the device.
+    screen:
+      desc: The preview shows the device's screen, scaled to fit. Clicks tap it,
+        drags swipe, and keys type or press on the device.
+    tap():
+      desc: An agent tool tapping the device screen at x, y.
+    swipe():
+      desc: An agent tool swiping from one point to another over a duration.
+    type_text():
+      desc: An agent tool typing text into the focused field of the device.
+    press_key():
+      desc: An agent tool pressing back, home, recents, enter, delete, or any
+        Android key code.
+    dump_ui():
+      desc: An agent tool listing the labelled or clickable elements on the device
+        screen, with their class, id and the point to tap them.
+    logcat:
+      desc: The Logcat tab follows the device's log, only the app's process when
+        App only is ticked. It says when no device is connected, there's no
+        applicationId, or the app isn't running.
+    clear logcat:
+      desc: The clear button empties the Logcat view and clears the device's log.
+    app_package():
+      desc: The app's package is the applicationId in a module's build.gradle, else
+        the package in its AndroidManifest.xml.
+    sdk_tool():
+      desc: SDK tools are looked up in ANDROID_HOME, ANDROID_SDK_ROOT and the usual
+        SDK folders, then on the PATH.
+  Application:
+    desc: A General project with Features and Tests side tabs, for an Agent Pilot
+      source tree.
+    Features:
+      desc: A tree of the features in the project's `features.yaml`, with each plugin's
+        own `features.yaml` under Plugins, their descriptions and the test file of
+        each feature's step. Every change rewrites the files that changed.
+      tree:
+        desc: Each feature shows its name, description and the test file whose step
+          tests it, with plugins' features under Plugins.
+      add:
+        desc: Add asks for a name and adds the feature after the selected one, or
+          at the end, and selects it. Cancelling or an empty name adds nothing.
+      duplicate name:
+        desc: Adding a feature with the name of one beside it warns and changes
+          nothing.
+      named desc:
+        desc: A feature can't be named `desc`.
+      rename:
+        desc: Renaming a feature in the tree renames it in the file, and points the
+          test steps of it and its sub-features at the new path.
+      edit description:
+        desc: Editing a description saves it to the feature, in a multi-line editor.
+      delete:
+        desc: Delete asks to confirm, naming the feature and saying when its sub-features
+          go too. No keeps it.
+      plugin can't be deleted:
+        desc: A plugin's features under Plugins can't be moved, renamed or deleted.
+      reorder:
+        desc: Dragging features rewrites the file in the tree's order.
+      changed on disk:
+        desc: A change is refused when the file changed since it was loaded, and
+          the tree reloads.
+      invalid file:
+        desc: A `features.yaml` that isn't a mapping of features shows a warning and
+          an empty tree.
+      refresh:
+        desc: The Refresh button reloads the features from the files.
+      code popup:
+        desc: Hovering a feature's Test cell shows its step's code in a popup.
+    Tests:
+      desc: The test files of each module, the generic tests and the summary of the
+        last test run.
+      modules:
+        desc: The module tree starts with Generic, then each module type with a test
+          scaffold and its modules. Types without one are greyed out.
+      add scaffold:
+        desc: Hovering a greyed out module type shows an Add scaffold button, which
+          explains that its tests never run.
+      steps:
+        desc: Selecting a module shows the steps of its test file, in folders by feature
+          path. Steps that aren't a feature are red.
+      step code:
+        desc: Selecting a step shows its feature's description and its code, read-only.
+      add test:
+        desc: Add offers the features that have no step yet, and adds a step for the
+          chosen one after the selected step, creating the test function and file
+          when there are none.
+      delete test:
+        desc: Delete removes a step, or every step in a folder, from the test file
+          after confirmation. An emptied block keeps a `pass`.
+      reorder:
+        desc: Dragging steps rewrites the file with the steps' blocks in the new
+          order. A step can't move into a block indented differently.
+      run:
+        desc: Run is enabled when the project has `scripts/run_tests.sh`. It asks
+          to confirm, runs the script, and shows the run's summary when it ends.
+      last run:
+        desc: The status shows the time and summary line of `run_tests.log`, 'Run
+          did not finish' when it has none, or 'No test run yet'.
+      step parsing:
+        desc: Steps are the `with ui.feature()` blocks in the file's Scaffolded_Test
+          and test_ functions, including comments just above them. f-string names
+          keep their fields as written.
+Web stacks:
+  desc: Runtimes that can serve a Website project. The lowest priority stack that
+    recognises the folder is picked; Static recognises any folder.
+  priority:
+    desc: Stacks are tried in priority order, WAMP and XAMPP first, then Node and
+      Python, PHP, and Static last.
+  web root:
+    desc: The served folder is the first of public_html, public, web, www, htdocs
+      or dist, else the project folder. The index page is looked for there and one
+      level down.
+  Node:
+    desc: Recognises a package.json with scripts, and runs its dev, start or serve
+      script with PORT set. Needs npm and one of those scripts.
+  PHP:
+    desc: Recognises PHP files, and serves the web root with PHP's built-in server.
+      Needs PHP.
+  Python:
+    desc: Recognises a Django manage.py, or a FastAPI or Flask app in app.py, main.py,
+      server.py or wsgi.py, and runs it with the project's virtualenv Python when
+      it has one.
+  Static:
+    desc: Serves nothing, and previews the index.html file directly.
+  XAMPP:
+    desc: When XAMPP is installed, recognises PHP files and serves them with XAMPP's
+      PHP, starting its MySQL too.
+  WAMP:
+    desc: When WAMP is installed, recognises PHP files and serves them with WAMP's
+      PHP, starting its MySQL or MariaDB too.
+Services:
+  desc: Supervises the processes a Website project's stack runs.
+  start:
+    desc: Starts each service in the project folder with its extra environment,
+      and prints its command and each output line prefixed with its name.
+  same services aren't restarted:
+    desc: Starting the same services again does nothing, unless forced.
+  stop:
+    desc: Stops every service and the HTTPS proxy, printing that each stopped.
+  errors:
+    desc: A service that can't start prints its error.
+  https proxy:
+    desc: With a proxy, serves HTTPS on the port and forwards to the service's port,
+      or prints why the proxy couldn't start.
+TLS proxy:
+  desc: A local HTTPS front for a plain HTTP dev server.
+  certificate:
+    desc: A self-signed certificate for localhost and 127.0.0.1 is made once in
+      the app's `certs` folder and reused.
+  forwarding:
+    desc: Connections are decrypted and forwarded byte for byte to the HTTP port,
+      and closed when it isn't listening.
+  free_port():
+    desc: Returns a local port nothing is listening on.
+Version control:
+  desc: A VCS menu in a project's Files tree for its git repo, with a Changes and
+    History panel, branches, remotes and GitHub.
+  VCS menu:
+    desc: The VCS menu shows when the Files tree is in a git repo.
+    changes:
+      desc: Changes... opens the VCS panel on its Changes tab, as a preview tab.
+    history:
+      desc: History... opens the VCS panel on its History tab.
+    branches:
+      desc: The Branch submenu names the current branch, ticks it, and switches
+        to another when picked.
+    new branch:
+      desc: New Branch... asks for a name and creates and switches to it. Cancelling
+        does nothing.
+    remotes:
+      desc: With a remote, the menu offers Fetch, Pull and Push...; without, Publish
+        to GitHub... and Add Remote....
+    push:
+      desc: Push... asks to confirm, then pushes the branch, setting its upstream
+        the first time. No pushes nothing.
+    fetch and pull:
+      desc: Fetch and Pull fetch from and pull the remote.
+    GitHub sign in prompt:
+      desc: When fetching, pulling or pushing a github.com remote fails without a
+        GitHub sign-in, the sign-in dialog opens instead of an error.
+    errors:
+      desc: A failing git command shows its error as a notification.
+  Initialize VCS:
+    desc: Outside a repo, the Files options menu offers Initialize VCS, which runs
+      `git init` in the folder and shows the VCS menu.
+  trust folder:
+    desc: A repo owned by another user offers Trust Folder..., asking once. Trust
+      Folder adds it to git's safe directories; Not Now doesn't.
+  file colours:
+    desc: Files and folders in the tree are coloured by their git state, modified,
+      added, untracked, deleted or conflicted.
+  file menu:
+    desc: A file's menu offers Show Diff when it's changed, History, and Stage,
+      Unstage and Revert Changes when they apply.
+  Changes:
+    desc: The staged and unstaged changes with their counts, the selected change's
+      diff, and a commit box.
+    lists:
+      desc: Changes are listed as staged and unstaged with a status letter and colour,
+        and the counts in their headers.
+    diff:
+      desc: Selecting a change shows its diff, staged or not; an untracked file shows
+        as all added, an untracked folder lists its files.
+    stage and unstage:
+      desc: Double-clicking a change, or its menu, stages or unstages it. Stage All
+        and Unstage All do every change.
+    revert:
+      desc: Revert Changes asks to confirm, then discards the changes. No keeps them.
+    open file:
+      desc: A change's Open File menu item opens the file in the tree's preview.
+    select all:
+      desc: The list's options menu selects every change.
+    commit:
+      desc: Commit commits the staged changes with the message, then clears it. When
+        nothing is staged, the button says Commit All and stages everything first.
+    commit needs a message:
+      desc: Committing without a message focuses the message box and commits nothing.
+    commit identity:
+      desc: Committing without a git identity asks for one first, then commits.
+  History:
+    desc: The repo's recent commits, and the selected commit's diff.
+    commits:
+      desc: Each commit shows its subject, author, date and short hash, newest first
+        and selected, with its diff beside the list.
+    file history:
+      desc: A file's History shows only its commits, with a 'History of' line whose
+        close button shows all commits again.
+    revert commit:
+      desc: Revert Commit asks to confirm, then adds a commit undoing it.
+    roll back:
+      desc: Roll Back to Here asks to confirm, then moves the branch back, keeping
+        the later changes staged. It isn't offered on the newest commit or in a
+        file's history.
+  Commit identity dialog:
+    desc: Asks for the name and email of commits and saves them to the global git
+      config. When signed in to GitHub, they're filled in from the account with
+      its private noreply email.
+  Add remote dialog:
+    desc: Adds a remote, named origin by default, once git can reach its URL. Add
+      needs a name and URL.
+    unreachable:
+      desc: A URL git can't reach shows git's error and adds nothing.
+    private GitHub repo:
+      desc: An unreachable github.com URL, while not signed in, says to sign in to
+        GitHub for private repositories.
+  Publish to GitHub:
+    desc: Creates a GitHub repo, named after the folder and private by default,
+      adds it as origin and pushes when there are commits.
+    sign in first:
+      desc: Without a GitHub sign-in, Publish to GitHub... opens the sign-in dialog
+        first.
+    errors:
+      desc: When GitHub can't be reached, or refuses, the error is shown and nothing
+        is added. A failed push still publishes, with a notification.
+  GitHub sign in dialog:
+    desc: Signs in to GitHub with a device code, and saves the sign-in to the system
+      keyring.
+    code:
+      desc: Shows the code once GitHub gives one. Copy Code & Open GitHub copies
+        it and opens GitHub's verification page.
+    errors:
+      desc: When GitHub can't be reached, refuses, or the keyring can't save, the
+        error is shown and the button disabled.
+    cancel:
+      desc: Closing the dialog stops waiting for the approval.
+  GitHub account:
+    desc: The System page shows the GitHub sign-in, with a Sign In or Sign Out button.
+  git commands:
+    desc: The git operations behind the version control features, run on the repo
+      without prompting for credentials.
+    status():
+      desc: Maps each changed path to its two-letter code, renames by their new path.
+    state():
+      desc: The display state of a path, from its own code or, for folders, those
+        inside it.
+    diff():
+      desc: The staged or unstaged diff of a change, or an untracked file as added.
+    log():
+      desc: Recent commits, optionally of one file. Empty before the first commit.
+    snapshot():
+      desc: Commits the working tree, untracked files included, without touching
+        the branch or index.
+    repo_root():
+      desc: The root of the repo holding a path, or None outside one.
+    push():
+      desc: Refuses before the first commit, and sets the upstream on the first push.
+    identity():
+      desc: The name and email of commits, or None when either is unset.
+    github_auth_args():
+      desc: Git options answering github.com logins with the GitHub sign-in's token.
+Worktrees:
+  desc: Git worktrees giving chats their own checkout, at `<repo>/.agentpilot/<name>`
+    on the branch `worktree-<name>`.
+  create():
+    desc: Creates the chat's worktree and points the chat's working directory into
+      it. Needs a repo with a commit, and reopens the chat's branch when it exists.
+  bases:
+    desc: A worktree starts from the working tree (uncommitted changes included),
+      the last commit, or the default branch when there's a remote.
+  included files:
+    desc: Gitignored files matching `.worktreeinclude` are linked into the worktree
+      and ignored there.
+  has_work():
+    desc: Whether the worktree has changed files or commits since it started.
+  remove_from_chat():
+    desc: Removes the worktree and its branch, keeping what its links point to,
+      and points the chat back at the main checkout.
+  discard():
+    desc: Removes a deleted chat's worktree, asking first when it has work. No keeps
+      it.
+  discard_chats():
+    desc: Discards the worktrees of chats about to be deleted, from any delete path.
+  apply():
+    desc: Applies the worktree's changes to the main checkout's files, merged with
+      the changes made there, without staging. Returns the conflicted files.
+  merge():
+    desc: Commits the worktree's changes and merges its branch, or squashes them
+      as staged changes. Refused when it started from uncommitted changes.
+  refusal():
+    desc: Says why a tool call would touch the main checkout instead of the worktree,
+      for file edits, commands run in it and commands redirecting git.
+Deploy:
+  desc: Pushes a repo's committed files to web servers and pulls server files into
+    the working tree, over SSH, FTPS or FTP.
+  Deploy menu:
+    desc: The Files tree's Deploy menu, shown in a git repo, lists the repo's targets
+      with Push..., Pull..., Edit Target... and Delete Target..., and Add Target....
+    delete target:
+      desc: Delete Target... asks to confirm, then removes the target, leaving the
+        server's files. No keeps it.
+    push():
+      desc: An agent tool pushing to a target by name, with the changes ticked by
+        default. Unknown names list the targets.
+    pull():
+      desc: An agent tool pulling from a target by name, with the changes ticked
+        by default.
+  Deploy target dialog:
+    desc: Adds or edits a target's name, protocol, host, port, user, key file, password,
+      folders, includes, file and folder modes, marker folder and post-push commands.
+    protocol fields:
+      desc: The key file, modes and post-push commands are only shown for SSH, and
+        plain FTP shows a warning.
+    validation:
+      desc: Invalid names, folder lines without `local:remote`, and numbers that
+        aren't numbers show an error.
+    duplicate name:
+      desc: A name another target has shows an error.
+    save:
+      desc: Save writes the target to the repo's git config, and a typed password
+        to the keyring.
+    edit:
+      desc: Editing fills in the target, and renaming it keeps its last deploy.
+    test connection:
+      desc: Test Connection lists the first remote folder and says how many files
+        it has, or shows the connection error.
+  Deploy panel:
+    desc: A preview tab comparing the repo with a target, with the changes to push
+      or pull, ticked or not, and the output of the run.
+    plan:
+      desc: Lists each folder pair's changes with their reason, ticked when they're
+        safe. Says when it's the first sync or there's nothing to do.
+    uncommitted changes:
+      desc: Warns that only committed files are deployed, with a Commit... button
+        that commits everything with a message.
+    push:
+      desc: Push uploads the ticked changes, records the deploy, runs the post-push
+        commands and shows their output, then compares again.
+    pull:
+      desc: Pull downloads the ticked changes into the working tree. Files with local
+        changes can't be ticked.
+    errors:
+      desc: A failed comparison shows its error in the panel; a failed run in the
+        output and as a notification.
+  targets:
+    desc: Targets are stored in the repo's `.git/config` as `deploy.<name>` sections,
+      and the last deployed commit as `refs/deploy/<name>`.
+  passwords:
+    desc: Passwords are kept in the system keyring per protocol, user and host. Saving
+      an empty one deletes it.
+  push plan:
+    desc: The first push compares files by size, and uploads gitignored files matching
+      an include pattern. A target without folders, or a repo without commits, is
+      refused.
+  later push plan:
+    desc: After a deploy, a push uploads what changed since the deployed commit,
+      and leaves unticked the files changed on the server.
+  pull plan:
+    desc: Downloads files changed or new on the server, offers to delete local files
+      missing from it, skips gitignored ones, and blocks files with local changes.
+  push and pull:
+    desc: Push uploads the planned files, deletes files, writes the server's
+      `.deploy-rev` marker, records the deploy and runs the post-push commands.
+  pull:
+    desc: Pull downloads the ticked files into the working tree and deletes the
+      ticked local ones.
+  failing post-push command:
+    desc: A failing post-push command fails the push, naming the step, after the
+      deploy is recorded.
+  archives:
+    desc: Uploads are archives with the deploy file and folder modes. Downloads
+      extract only the chosen regular files, never links.
+  unknown server commit:
+    desc: A server marked with a commit the repo doesn't have refuses to compare.
+  SSH transport:
+    desc: Uses the system ssh, with a key file, port, or a password answered through
+      SSH_ASKPASS. Remote paths starting with `~` stay in the home folder.
+  FTP transport:
+    desc: Uses FTP or FTPS, listing with MLSD or falling back to LIST. `~` paths
+      are relative to the login folder, and FTP targets can't run commands.
+Diff highlighter:
+  desc: Colours diffs and patches; headers bold, hunks blue, added lines green and
+    removed lines red.
+Projects manager:
+  desc: The projects table and the Agent Pilot project with its plugins' projects.
+  Agent Pilot project:
+    desc: The Agent Pilot project is created at the app's folder with its block maps
+      when missing, or renamed from an older Application project.
+  plugin projects:
+    desc: Each plugin folder of the app's source without a project gets a Plugin
+      project under the Agent Pilot project.
+  get_context_project():
+    desc: The project owning a chat, directly or through its task.
+  get_context_cwd():
+    desc: A chat's working directory, its own when set, else its project's, which
+      is then saved to the chat.
+  apply_code_changes():
+    desc: Reloads the changed modules, returning 'Reloaded modules', or 'No
+      changes'. When files that aren't modules changed, it offers to restart
+      the app once the chat is idle and returns 'Restart offered'.
+  add_task():
+    desc: An agent tool adding a task, or a sub-task, to a project. A description
+      is required, and the project and parent must exist.
+Sync:
+  desc: Helpers for reloading the modules of an Application project's source.
+  resolve_module_type_name():
+    desc: Maps a source file to its module type by the longest matching module folder,
+      skipping private files and `base.py`.
+  changed_files():
+    desc: The `.py` files added or modified between two snapshots of the source's
+      modification times.
+  reload_stale():
+    desc: Reloads the modules whose file changed, or that import one that did, never
+      the main module. A changed file's imports are read from its new source, so
+      modules it newly imports are reloaded before it.
+Module types:
+  desc: Project types and web stacks are module types, so they can be added and
+    edited like any module.

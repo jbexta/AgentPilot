@@ -1,6 +1,4 @@
-import base64
 import json
-import mimetypes
 import os
 
 import qasync
@@ -15,10 +13,7 @@ from gui.gui_utils.helpers import find_attribute
 from gui.gui_utils.icon_button import IconButton
 from gui.gui_utils.layouts import CHBoxLayout, CVBoxLayout
 from utils import sql
-from utils.helpers import (
-    convert_model_json_to_obj, display_message,
-    set_module_type,
-)
+from utils.helpers import display_message, set_module_type
 from utils.media import get_media_preview_class, get_media_type_from_ext
 
 
@@ -210,6 +205,21 @@ class MediaUpload(QWidget):
     When a studio timeline is detected in the parent hierarchy an extra
     button appears for inserting timeline/clip source references.
     """
+
+    option_schema = [
+        {
+            'text': 'Media type',
+            'key': 'f_media_type',
+            'type': ('any', 'audio', 'video', 'image'),
+            'default': 'any',
+        },
+        {
+            'text': 'Placeholder text',
+            'key': 'f_placeholder',
+            'type': str,
+            'default': 'Enter media URL or browse...',
+        },
+    ]
 
     def __init__(self, parent, **kwargs):
         super().__init__(parent)
@@ -443,15 +453,6 @@ class MediaUpload(QWidget):
     async def _start_upload(self, file_path):
         """Async entry point for uploading a large file."""
         await self._upload_file(file_path)
-
-    def _set_base64_value(self, file_path):
-        """Base64-encode a small file and set as data URI."""
-        mime_type, _ = mimetypes.guess_type(file_path)
-        if not mime_type:
-            mime_type = 'application/octet-stream'
-        with open(file_path, 'rb') as f:
-            data = base64.b64encode(f.read()).decode('ascii')
-        self.url_input.setText(f'data:{mime_type};base64,{data}')
 
     async def _upload_file(self, file_path):
         """Upload a large file to the provider's CDN."""

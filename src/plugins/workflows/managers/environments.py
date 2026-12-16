@@ -1,12 +1,14 @@
-import io
+import ast
 import json
-import sys
+from textwrap import dedent
 
 from typing_extensions import override
 
-from utils import sql
+from utils import console_log, module_cipher, sql
 from utils.helpers import set_module_type
 from utils.helpers import BaseManager
+
+UNIQUE_STR = '##%##@##!##%##@##!##'
 
 
 @set_module_type(module_type='Managers')
@@ -29,15 +31,26 @@ class EnvironmentManager(BaseManager):
                 name,
                 config
             FROM environments""")
+        old_envs = [env for _, env in self.values()]
+        for env in old_envs + [getattr(self, 'default', None)]:
+            if hasattr(env, 'close'):
+                env.close()
         self.clear()
+        safe_class = self.system.modules.get_module_class(
+            module_type='Environments', module_name='safe_integrated')
+        self.default = safe_class(config={})
         for env_id, name, config in data:
-            config = json.loads(config)
+            try:
+                config = module_cipher.load_row_config('environments', env_id, config)
+            except (ValueError, RuntimeError) as e:
+                print(f"Refusing to load environment {name}: {e}")
+                continue
             config['_env_id'] = env_id
             env_type = config.get('environment_type', '')
             env_class = self.system.modules.get_module_class(
                 module_type='Environments',
                 module_name=env_type,
-                default=Environment,
+                default=safe_class,
             )
             env = env_class(config=config)
             self[env_id] = (name, env)
@@ -50,11 +63,28 @@ class EnvironmentManager(BaseManager):
 
 
 class Environment:
+    wrap_preamble = """
+        import json, os
+
+        def get_os_environ(key):
+            val = os.environ.get(key)
+            if val is None:
+                raise Exception(f"No environment variable found for `{key}`")
+            return val
+    """
+
     def __init__(self, config):
         self.config = config
         # self.update(config)
 
-    def run_code(self, lang, code, venv_path=None):
+    def run_code(self, lang, code, venv_path=None, workflow=None):
+        """Runs Python in the app's process, unsandboxed, with `system`,
+        `sql` and `json`, returning what it prints."""
+        if lang.lower() != 'python':
+            raise ValueError(
+                f"Language '{lang}' is not supported. "
+                f"Only Python is supported.")
+
         from gui import system
 
         exec_globals = {
@@ -64,13 +94,33 @@ class Environment:
             'json': json,
         }
 
-        old_stdout = sys.stdout
-        sys.stdout = io.StringIO()
-        try:
+        with console_log.capture_stdout() as output:
             exec(compile(code, '<inline>', 'exec'), exec_globals)
-            return sys.stdout.getvalue()
-        finally:
-            sys.stdout = old_stdout
+        return output.getvalue()
+
+    def wrap_code(self, lang, code, params=None):
+        params = params or {}
+        if lang != 'Python':
+            return code  # only wrap python for now
+
+        code_ast = ast.parse(code)
+        arg_list = ', '.join(f'{k}=None' for k in params)
+        call_args = ', '.join(f'{k}=params[{k!r}]' for k in params)
+        wrapper_ast = ast.parse(dedent(f"""
+            def wrapped_method({arg_list}):
+                pass
+
+            params = {params!r}
+            try:
+                result = wrapped_method({call_args})
+                response = json.dumps({{'status': 'success', 'output': result}})
+            except Exception as e:
+                response = json.dumps({{'status': 'error', 'output': str(e)}})
+            print({UNIQUE_STR!r} + str(response))
+        """))
+        wrapper_ast.body[0].body = code_ast.body
+        wrapper_ast.body[:0] = ast.parse(dedent(self.wrap_preamble)).body
+        return ast.unparse(wrapper_ast)
 
     def update(self, config):
         self.config = config

@@ -1,12 +1,12 @@
 from unittest import SkipTest
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QInputDialog, QTreeWidgetItem
+from PySide6.QtWidgets import QDialog, QTreeWidgetItem
 
 from gui.widgets.config_db_tree import ConfigDBTree
 
 
-def test_ConfigDBTree(self, main, ui):
+def Scaffolded_Test(self, main, ui):
     """Generic CRUD smoke test inherited by every ConfigDBTree.
 
     Clicks each tree toolbar button (Filter, New Folder, Add, Delete) and
@@ -44,7 +44,7 @@ def test_ConfigDBTree(self, main, ui):
         )
 
     def enter_name(name):
-        ui.wait_for_modal(QInputDialog)
+        ui.wait_for_modal(QDialog)
         ui.type_text(name)
         ui.press('enter')
 
@@ -61,30 +61,33 @@ def test_ConfigDBTree(self, main, ui):
     has_name_prompt = self.add_item_options and type(self).add_item is ConfigDBTree.add_item
     if btn_add is None or not has_name_prompt:
         raise SkipTest(f"{type(self).__name__}: no standard Add name prompt")
-    ui.testing(f'{cls}: add item')
-    ui.click_widget(btn_add)
-    enter_name(test_item)
-    ui.wait_until(lambda: row_count(test_item) == 1,
-                  message=f"{cls}: Add did not insert {test_item!r} into {self.table_name!r}")
-    ui.wait_until(lambda: test_item in ui.tree_names(self.tree),
-                  message=f"{cls}: Add did not show a row named {test_item!r}")
+
+    def selected_name():
+        return self.db_connector.get_scalar(
+            f"SELECT name FROM `{self.table_name}` WHERE id = ?",
+            (self.get_selected_item_id(),),
+        )
+
+    with ui.feature('GUI/Widgets/ConfigDBTree/add item'):
+        ui.click_widget(btn_add)
+        enter_name(test_item)
+        ui.wait_until(lambda: row_count(test_item) == 1,
+                      message=f"{cls}: Add did not insert {test_item!r} into {self.table_name!r}")
+        ui.wait_until(lambda: test_item in ui.tree_names(self.tree),
+                      message=f"{cls}: Add did not show a row named {test_item!r}")
 
     # --- READ: selecting the new row selects/loads it ----------
-    ui.testing(f'{cls}: select item')
-    ui.click_tree_item_cell(self.tree, test_item, 0)
-    selected_name = lambda: self.db_connector.get_scalar(
-        f"SELECT name FROM `{self.table_name}` WHERE id = ?",
-        (self.get_selected_item_id(),),
-    )
-    ui.wait_until(lambda: selected_name() == test_item,
-                  message=f"{cls}: selecting {test_item!r} did not select its row")
+    with ui.feature('GUI/Widgets/ConfigDBTree/select item'):
+        ui.click_tree_item_cell(self.tree, test_item, 0)
+        ui.wait_until(lambda: selected_name() == test_item,
+                      message=f"{cls}: selecting {test_item!r} did not select its row")
 
-    # --- test the config widget(s) against this freshly created,
-    # selected item (e.g. the WorkflowSettings panel for an agent).
-    # Done while the new item is selected, before it's deleted, so the
-    # embedded config has a valid item loaded and a visible panel. ---
-    if self.config_widget is not None:
-        ui.test_widgets(self.config_widget, main)
+        # --- test the config widget(s) against this freshly created,
+        # selected item (e.g. the WorkflowSettings panel for an agent).
+        # Done while the new item is selected, before it's deleted, so the
+        # embedded config has a valid item loaded and a visible panel. ---
+        if self.config_widget is not None:
+            ui.test_widgets(self.config_widget, main)
 
     # --- CREATE then DELETE a folder (if this tree has folders) -
     btn_new_folder = action('btn_new_folder')
@@ -93,31 +96,30 @@ def test_ConfigDBTree(self, main, ui):
         f"{cls}: no Delete button available to remove the test row"
     )
     if btn_new_folder is not None:
-        ui.testing(f'{cls}: add and delete folder')
-        ui.click_widget(btn_new_folder)
-        enter_name(test_folder)
-        ui.wait_until(lambda: test_folder in ui.tree_names(self.tree),
-                      message=f"{cls}: New Folder did not create {test_folder!r}")
-        ui.click_tree_item_cell(self.tree, test_folder, 0)
-        current_text = lambda: (self.tree.currentItem() or QTreeWidgetItem()).text(0)
-        ui.wait_until(lambda: current_text() == test_folder,
-                      message=f"{cls}: clicking folder {test_folder!r} did not select it")
-        ui.click_widget(btn_delete)
-        ui.confirm()
-        ui.wait_until(lambda: test_folder not in ui.tree_names(self.tree),
-                      message=f"{cls}: Delete did not remove folder {test_folder!r}")
+        with ui.feature('GUI/Widgets/ConfigDBTree/add and delete folder'):
+            ui.click_widget(btn_new_folder)
+            enter_name(test_folder)
+            ui.wait_until(lambda: test_folder in ui.tree_names(self.tree),
+                          message=f"{cls}: New Folder did not create {test_folder!r}")
+            ui.click_tree_item_cell(self.tree, test_folder, 0)
+            ui.wait_until(lambda: (self.tree.currentItem() or QTreeWidgetItem()).text(0) == test_folder,
+                          message=f"{cls}: clicking folder {test_folder!r} did not select it")
+            ui.click_widget(btn_delete)
+            ui.confirm()
+            ui.wait_until(lambda: test_folder not in ui.tree_names(self.tree),
+                          message=f"{cls}: Delete did not remove folder {test_folder!r}")
 
     # --- DELETE the item via the Delete button + confirm box ---
-    ui.testing(f'{cls}: delete item')
-    ui.click_tree_item_cell(self.tree, test_item, 0)
-    ui.wait_until(lambda: selected_name() == test_item,
-                  message=f"{cls}: clicking {test_item!r} did not select it")
-    ui.click_widget(btn_delete)
-    ui.confirm()
-    ui.wait_until(lambda: row_count(test_item) == 0,
-                  message=f"{cls}: Delete did not remove {test_item!r} from {self.table_name!r}")
-    ui.wait_until(lambda: test_item not in ui.tree_names(self.tree),
-                  message=f"{cls}: Delete did not remove the row {test_item!r}")
+    with ui.feature('GUI/Widgets/ConfigDBTree/delete item'):
+        ui.click_tree_item_cell(self.tree, test_item, 0)
+        ui.wait_until(lambda: selected_name() == test_item,
+                      message=f"{cls}: clicking {test_item!r} did not select it")
+        ui.click_widget(btn_delete)
+        ui.confirm()
+        ui.wait_until(lambda: row_count(test_item) == 0,
+                      message=f"{cls}: Delete did not remove {test_item!r} from {self.table_name!r}")
+        ui.wait_until(lambda: test_item not in ui.tree_names(self.tree),
+                      message=f"{cls}: Delete did not remove the row {test_item!r}")
 
     # Leave a real item selected so config-widget tests that run after
     # this one have a populated, visible config panel.

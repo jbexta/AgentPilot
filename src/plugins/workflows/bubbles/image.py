@@ -1,16 +1,11 @@
-import asyncio
-import json
 import os
 
-from PySide6.QtCore import QTimer
 from PySide6.QtGui import Qt
 from PySide6.QtWidgets import QWidget, QLabel, QSizePolicy
 
 from gui.media_previews.image import ImagePreview
 from gui.gui_utils.layouts import CVBoxLayout
-from utils.filesystem import get_application_path
 from utils.helpers import get_json_value
-from utils import sql
 from gui import system
 
 

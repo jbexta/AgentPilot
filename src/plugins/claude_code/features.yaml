@@ -1,0 +1,218 @@
+desc: Runs Claude Code as a workflow member through the Claude Agent SDK, with its
+  member settings, and a Claude settings page that edits Claude Code's own files
+  and imports its chats.
+Claude Code member:
+  desc: A workflow member that runs a Claude Code session in a working dir, streaming
+    its text, thinking, tool calls and results into the chat, and resuming the session
+    on the next turn.
+  streaming:
+    text and thinking:
+      desc: Claude's text becomes assistant messages and its thinking becomes thinking
+        messages, skipping empty thinking. Text from Claude's own subagents is left
+        out, as their report arrives as the Agent tool's result.
+    tool calls:
+      desc: Each tool use, including server tools like web search, becomes a tool
+        call bubble, and each tool result a result message.
+    session resume:
+      desc: The session id of Claude's first reply is kept and passed to the next
+        turn to resume the session. A conversation reset, e.g. after `/clear`, forgets
+        it.
+    stopped turn:
+      desc: A turn that errors, or ends for another reason than completing (e.g.
+        max turns), adds a system message saying it stopped, with the reason and
+        the error details.
+    waits until idle:
+      desc: When the CLI reports its session state, the turn only ends once the
+        session is idle after the result.
+    stop button:
+      desc: Stopping the run ends the stream, disconnects the CLI and kills the processes
+        it started.
+    write diffs:
+      desc: When a Write's result arrives with the file's previous contents, the saved
+        Write tool call is updated to show the diff against them.
+  queue_message():
+    desc: A message sent while a turn is running is passed into the turn, and shown
+      as a user message once Claude takes it up. The turn ends only after it's answered.
+      Without a running turn it returns False.
+    stopped before taken up:
+      desc: Queued messages Claude hasn't taken up when the turn stops are held
+        for the next turn.
+  session options:
+    desc: Each turn starts the CLI with the member's settings, the model, system
+      message (appended to Claude Code's own, or replacing it), max turns, effort,
+      budget, verbatim prompts, ignoring user MCP servers, permission mode, built-in
+      tools and working dir, resuming the last session.
+  subscription login:
+    desc: With Use subscription login on, the CLI gets a settings file pinning
+      it to the logged-in Claude subscription and doesn't see the app's Anthropic
+      API key, so the session bills the plan.
+    settings file:
+      desc: The settings file is written once with `forceLoginMethod` `claudeai`,
+        rewritten if it was changed, and skipped when it can't be written.
+  built-in tools:
+    desc: Only the built-in tools ticked in the Tools tab are available (Bash, Read,
+      Write, Edit, Glob and Grep by default). With none ticked, Bash is.
+  tool approval:
+    desc: A tool needing permission shows accept and reject buttons on its bubble
+      and waits for the user. The prompt is the CLI's title, reason and blocked path,
+      or the tool's name.
+    approve:
+      desc: Accepting lets the tool run.
+    reject:
+      desc: Rejecting denies the tool, telling Claude the user rejected it.
+    no approval available:
+      desc: In a run with nowhere to ask the user, the tool is denied.
+    accept edits mode:
+      desc: In acceptEdits mode, Write, Edit and NotebookEdit run without asking.
+    ask user question:
+      desc: Claude's AskUserQuestion shows a question bubble, and the user's answers
+        are passed back to Claude with the questions.
+  app tools:
+    desc: The app and workflow tools selected in the Tools tab are served to Claude
+      by an in-process MCP server named `ui`, and allowed without the SDK's prompt.
+      Their output and errors are passed back as text.
+    confirmation:
+      desc: A tool that needs confirmation is held until the user approves it, in
+        every permission mode. It's denied when rejected or when there's nowhere
+        to ask.
+  hooks:
+    desc: Each row of the Hooks tab adds a hook for its event, on every tool or the
+      matcher's tool, that runs the selected block, tool or agent with the hook's
+      input and the chat's id. Rows without an entity are ignored.
+  worktree guard:
+    desc: In a chat isolated in a git worktree, edits and commands that would touch
+      the main checkout are refused with the reason.
+  speed:
+    desc: When its chat is slowed, Claude and each of its subagents count their
+      model steps against the chat's speed and pause after a tool until the chat
+      is back within it.
+  skills:
+    desc: The app's Claude skills are served to the session as a local plugin. A
+      project's skills can only be used when the session's working dir is that project's.
+  tool call display:
+    desc: A tool use is shown with its kind (edit, read, search, execute, fetch or
+      other) and the file it touches. Edit and Write show a diff.
+  tool results:
+    desc: A result is shown after 'Result' or 'Error', joining list content and cut
+      to 500 characters, except for app tools. An empty result shows just 'Result'
+      or 'Error'.
+  default working dir:
+    desc: Chats outside a project run in the Default working dir set on the Claude
+      page, or the app's `claude` folder.
+Claude Code settings:
+  desc: The settings of a Claude Code member in the workflow editor.
+  working dir:
+    desc: A directory picker, `{{ cwd }}` by default, the working dir of the chat's
+      project.
+  options:
+    desc: Switches for Use subscription login, on by default, and Ignore user MCP
+      servers and Share session, off.
+  messages tab:
+    desc: Model (Default or one of the Anthropic chat models), permission Mode, Max
+      turns, Effort and Max budget (each switched on separately), Verbatim prompts,
+      whether the system message appends to or replaces Claude Code's, and the system
+      message.
+  tools tab:
+    desc: Switches for the built-in tools, Bash, Read, Write, Edit, Glob and Grep
+      on, Agent, WebFetch and WebSearch off, above the list of app tools.
+  hooks tab:
+    desc: Rows of event, matcher and entity. The matcher only shows for tool events.
+  voice tab:
+    desc: An audio model for the member's voice.
+  chat bar:
+    desc: A chat with a single Claude Code member shows its Model, Mode and Effort
+      in the bar under the input.
+Claude page:
+  desc: A settings page for Claude Code, importing its chats, AgentPilot's
+    defaults for it, and editors for its CLAUDE.md, memory and settings.json files.
+  scope:
+    desc: The Scope bar picks whose files the tabs edit, and the label shows the
+      settings file. Changing it reloads the current tab.
+    user:
+      desc: User (global) edits `~/.claude/settings.json` and hides the project list.
+    project:
+      desc: Project shows a list of the projects with a working dir, and edits the
+        picked project's `.claude/settings.json`.
+    project local:
+      desc: Project (local) edits the project's `.claude/settings.local.json`.
+  Import tab:
+    import:
+      desc: Import Claude Code chats reads the session logs in `~/.claude/projects`
+        and adds a chat per conversation, joining resumed sessions, to a project
+        for its working dir, made if missing. The chat is named after the session's
+        slug or first message. Slash commands, meta lines and subagent lines are
+        skipped, and a summary is shown.
+      chat names:
+        desc: A chat is named after its session's slug, with dashes as spaces,
+          else its first message, cut to 80 characters.
+      resumed sessions:
+        desc: A session that resumes an earlier one continues the earlier one's
+          chat, in order.
+      skipped lines:
+        desc: Slash commands and their output, meta lines, subagent lines, empty
+          messages and unreadable lines aren't imported.
+      tool calls:
+        desc: Tool calls and results are imported like live ones, and a Write
+          that replaced a file shows the diff against it.
+    re-import:
+      desc: Importing again only adds new messages, to the chats they belong to,
+        and counts the other chats as up to date.
+    files without a working dir:
+      desc: Session logs that don't name a working dir are skipped and counted in
+        the summary.
+    no logs:
+      desc: Without a `~/.claude/projects` folder nothing is imported.
+    import failure:
+      desc: An error while importing is shown, and the button is enabled again.
+    delete imported chats:
+      desc: After confirmation, deletes every chat and message imported from Claude
+        Code and shows how many.
+    cancel delete:
+      desc: Declining the confirmation keeps the imported chats.
+  Defaults tab:
+    desc: The Default working dir of Claude Code chats outside a project, saved in
+      the app config, above the context files (CLAUDE.md, AGENTS.md...) of that dir.
+  CLAUDE.md tab:
+    desc: A file browser at the scope's folder with its CLAUDE.md selected, `~/.claude`
+      for the user, the project's folder (CLAUDE.md or .claude/CLAUDE.md) for a project,
+      and CLAUDE.local.md for project local.
+    no folder:
+      desc: A missing folder, e.g. `~/.claude` before Claude Code has run, is made
+        instead of showing an error.
+  Memory tab:
+    desc: Lists the selected project's Claude Code auto-memory files, MEMORY.md first,
+      with each memory's name and type. The user scope has none and shows a notice,
+      and a project without memory is shown empty.
+    editing:
+      desc: A memory's name, type, description and body are edited in fields, written
+        to its frontmatter, and a changed name or description updates its MEMORY.md
+        line, keeping the title Claude gave it.
+    add and delete:
+      desc: Adding a memory asks for its name and makes its file and MEMORY.md line.
+        Deleting one asks first, then removes both.
+  General tab:
+    desc: Edits the scope's settings.json, model, theme, effort level, output style,
+      auto-updates, Co-Authored-By, always thinking and cleanup period. Changes are
+      written straight to the file, keeping its other keys, and the file is re-read
+      whenever the tab loads.
+    blank and switched off values:
+      desc: A blank text or a switched off field is removed from the file.
+    invalid file:
+      desc: A missing or invalid settings file loads as empty, and is replaced by
+        a valid one on the next change.
+    save failure:
+      desc: When the file can't be written, a warning names it.
+  Permissions tab:
+    desc: Default mode, disable bypass mode and rows of allow, deny, ask and additional
+      directory patterns, written to `permissions`. Rows without a pattern are dropped,
+      and an empty `permissions` is removed.
+  Hooks tab:
+    desc: Rows of event, matcher and shell command, written to `hooks` grouped by
+      event and matcher. Rows without a command are dropped, and hooks that aren't
+      commands aren't shown.
+  MCP & Advanced tab:
+    desc: API key helper, force login method, enable all project MCP servers and
+      the status line, and rows enabling or disabling `.mcp.json` servers by name.
+Claude settings editor:
+  desc: A widget bundling the General, Permissions, Hooks and MCP & Advanced tabs,
+    editing the user's settings.json.

@@ -1,4 +1,5 @@
-from PySide6.QtWidgets import QMessageBox
+import qasync
+from PySide6.QtWidgets import QLineEdit, QMessageBox, QStyledItemDelegate
 
 from gui import system
 from gui.fields.model import ModelComboBox
@@ -6,6 +7,7 @@ from gui.widgets.config_db_tree import ConfigDBTree
 from gui.widgets.config_fields import ConfigFields
 from gui.widgets.config_joined import ConfigJoined
 from gui.widgets.config_tabs import ConfigTabs
+from plugins.workflows.widgets.explore_models import ExploreModels
 from plugins.workflows.widgets.multi_preview import MultiPreview
 from gui.gui_utils.helpers import clear_layout, find_ancestor_tree_item_id, find_main
 from plugins.workflows.widgets.generate_widget import GenerateWidget
@@ -23,15 +25,17 @@ class Page_Models_Settings(ConfigDBTree):
         super().__init__(
             parent=parent,
             table_name='apis',
+            manager='apis',
             query="""
                 SELECT
                     name,
                     id,
-                    client_key,
-                    api_key
+                    CASE WHEN client_key LIKE '$%' THEN client_key WHEN client_key != '' THEN '••••••••' ELSE '' END,
+                    CASE WHEN api_key LIKE '$%' THEN api_key WHEN api_key != '' THEN '••••••••' ELSE '' END
                 FROM apis
-                ORDER BY 
-                    pinned DESC, 
+                ORDER BY
+                    provider_plugin = 'local' DESC,
+                    pinned DESC,
                     api_key != '' DESC, 
                     name""",
             schema=[
@@ -56,7 +60,7 @@ class Page_Models_Settings(ConfigDBTree):
                 {
                     'text': 'API Key',
                     'type': str,
-                    'encrypt': True,
+                    'key': 'api_key',
                     'stretch': True,
                 },
             ],
@@ -69,24 +73,64 @@ class Page_Models_Settings(ConfigDBTree):
                 {
                     'text': 'Sync models',
                     'icon_path': ':/resources/icon-refresh.png',
-                    'target': self.sync_models,
+                    'submenu': self.sync_menu,
                 },
             ],
         )
 
-    def sync_models(self):
-        res = display_message_box(
-            icon=QMessageBox.Question,
-            text="This will reset your APIs and models to the latest known models.\nAll model parameters will be reset\nAPI keys will be preserved\nAre you sure you want to continue?",
-            title="Reset APIs and models",
-            buttons=QMessageBox.Yes | QMessageBox.No,
-        )
+        for column in (2, 3):
+            self.tree.setItemDelegateForColumn(column, CredentialDelegate(self.tree))
 
-        if res != QMessageBox.Yes:
+    def on_cell_edited(self, item, column=None):
+        if column is None:
+            column = self.tree.currentColumn()
+        if column not in (2, 3):
+            return super().on_cell_edited(item)
+        value = item.text(column).strip()
+        if value == '••••••••':
             return
+        try:
+            self.manager.save_credential(int(item.text(1)), self.schema[column]['key'], value)
+        except Exception:
+            display_message('Could not save the credential. Check the OS keyring or enter $VARIABLE.',
+                            icon=QMessageBox.Warning)
+        finally:
+            with block_signals(self.tree):
+                item.setText(column, '' if not value else '••••••••')
+            self.load()
+        self.on_edited()
 
-        reset_models()
-        
+    def sync_menu(self):
+        providers = set(sql.get_results(
+            "SELECT DISTINCT provider_plugin FROM models WHERE provider_plugin IS NOT NULL",
+            return_type='list',
+        )) | {'local'}
+        return [
+            {'text': 'Sync All', 'target': lambda: self.sync_models()},
+            {'type': 'separator'},
+            *(
+                {'text': provider.replace('_', ' ').title(), 'target': lambda *_, p=provider: self.sync_models(p)}
+                for provider in sorted(providers)
+            ),
+        ]
+
+    @qasync.asyncSlot()
+    async def sync_models(self, provider=None):
+        if provider != 'local':
+            what = f"{provider.replace('_', ' ').title()} models" if provider else 'APIs and models'
+            res = display_message_box(
+                icon=QMessageBox.Question,
+                text=f"This will reset your {what} to the latest known models.\nAll model parameters will be reset\nAPI keys will be preserved\nAre you sure you want to continue?",
+                title=f"Reset {what}",
+                buttons=QMessageBox.Yes | QMessageBox.No,
+            )
+
+            if res != QMessageBox.Yes:
+                return
+
+            reset_models(provider=provider)
+        if provider in (None, 'local'):
+            await system.manager.providers['local'].sync_models()
         self.on_edited()
         self.load()
 
@@ -94,6 +138,7 @@ class Page_Models_Settings(ConfigDBTree):
 
     def on_edited(self):
         system.manager.apis.load()
+        system.manager.models.load()
         system.manager.providers.load()
         main = find_main()
         for model_combobox in main.findChildren(ModelComboBox):
@@ -111,6 +156,8 @@ class Page_Models_Settings(ConfigDBTree):
                 'Audio': self.Tab_Kind(parent=self, kind='AUDIO'),
                 'Text': self.Tab_Kind(parent=self, kind='TEXT'),
                 '3D': self.Tab_Kind(parent=self, kind='3D'),
+                'Decision': self.Tab_Kind(parent=self, kind='DECISION'),
+                'Embedding': self.Tab_Kind(parent=self, kind='EMBEDDING'),
             }
 
         def load_config(self, json_config=None):
@@ -123,6 +170,9 @@ class Page_Models_Settings(ConfigDBTree):
 				WHERE api_id = ?""", 
                 (api_id,), return_type='list'
             )
+            provider = sql.get_scalar("SELECT provider_plugin FROM apis WHERE id = ?", (api_id,))
+            if provider == 'local':
+                kinds_in_api += ['CHAT', 'EMBEDDING']
 
             with block_signals(self.content, recurse_children=False):
                 while self.content.count() > 0:
@@ -150,6 +200,7 @@ class Page_Models_Settings(ConfigDBTree):
                     super().__init__(
                         parent=parent,
                         table_name='models',
+                        manager='models',
                         kind=parent.kind,
                         query="""
                             SELECT
@@ -182,7 +233,37 @@ class Page_Models_Settings(ConfigDBTree):
                         readonly=False,
                         config_widget=self.Kind_Model_Config(parent=self),
                         tree_header_hidden=True,
+                        extra_buttons=[
+                            {
+                                'text': 'Explore',
+                                'icon_path': ':/resources/icon-globe.png',
+                                'tooltip': 'Explore models to download',
+                                'checkable': True,
+                                'visibility_predicate': lambda: getattr(self, 'is_local', False),
+                                'target': self.toggle_explore,
+                            },
+                        ],
                     )
+                    self.explore_action = self.tree_buttons.inner_widget.btn_explore
+                    self.explore_widget = ExploreModels(parent=self, kind=parent.kind)
+                    self.explore_widget.hide()
+                    self.config_layout.addWidget(self.explore_widget)
+
+                def load(self, *args, **kwargs):
+                    super().load(*args, **kwargs)
+                    api_id = find_ancestor_tree_item_id(self.parent)
+                    self.is_local = sql.get_scalar("SELECT provider_plugin FROM apis WHERE id = ?", (api_id,)) == 'local'
+                    self.tree_buttons.reload_predicates()
+                    if not self.is_local:
+                        self.explore_action.setChecked(False)
+
+                def toggle_explore(self, checked):
+                    self.explore_widget.setVisible(checked)
+                    if checked:
+                        self.toggle_config_widget(None)
+                        self.explore_widget.refresh()
+                    else:
+                        self.on_item_selected()
 
                 def update_name(self):
                     pass
@@ -196,6 +277,9 @@ class Page_Models_Settings(ConfigDBTree):
                         parent = getattr(parent, 'parent', None)
 
                 def on_item_selected(self):
+                    with block_signals(self.explore_action, recurse_children=False):
+                        self.explore_action.setChecked(False)
+                    self.explore_widget.hide()
                     model_id = self.get_selected_item_id()
                     if not model_id:
                         clear_layout(self.config_widget.model_params.layout)
@@ -299,3 +383,20 @@ class Page_Models_Settings(ConfigDBTree):
                     )
                     # self.provider_name = None
                     self.schema = []
+
+
+class CredentialDelegate(QStyledItemDelegate):
+    def createEditor(self, parent, option, index):
+        editor = QLineEdit(parent)
+        editor.setEchoMode(QLineEdit.Password)
+        return editor
+
+    def setEditorData(self, editor, index):
+        value = index.data() or ''
+        editor.setText(value)
+        editor.selectAll()
+        editor.setModified(False)
+
+    def setModelData(self, editor, model, index):
+        if editor.isModified():
+            model.setData(index, editor.text().replace('••••••••', ''))

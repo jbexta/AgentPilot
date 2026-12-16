@@ -44,7 +44,7 @@
     "Effort": "Përpjekje",
     "Max budget": "Buxheti maks.",
     "Stop the turn once it costs this many USD.": "Ndale radhën sapo të kushtojë kaq USD.",
-    "Force subscription login": "Detyro hyrjen me abonim",
+    "Use subscription login": "Detyro hyrjen me abonim",
     "Ignore API keys and bill your own Claude subscription login instead.": "Shpërfill çelësat API dhe faturo në vend të tyre abonimin tënd Claude.",
     "Verbatim prompts": "Kërkesa fjalë për fjalë",
     "Send prompts as written: no @path file expansion or slash commands.": "Dërgo kërkesat siç janë shkruar: pa zgjerim skedarësh @shteg dhe pa komanda me pjerrake.",

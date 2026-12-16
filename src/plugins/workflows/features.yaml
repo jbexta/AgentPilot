@@ -1,0 +1,1974 @@
+Engine:
+  desc: Runs workflows, saves every member's output as a message in the chat's
+    history, and tracks running chats.
+  Running:
+    desc: Running a workflow runs its members in turn until none is ready, saving
+      each one's output as a message.
+    dependency order:
+      desc: A member runs once all the members wired into it have output, so outputs
+        flow left to right along the connections.
+    parallel members:
+      desc: Members that are ready at the same time run concurrently.
+    waiting for inputs:
+      desc: A member whose inputs aren't ready holds back the members after it until
+        the next step.
+    empty outputs:
+      desc: A member that saves nothing gets an empty hidden message, so it counts
+        as done for the turn.
+    final output:
+      desc: Only the last member's output streams out of the workflow, e.g. as a
+        block's or tool's result.
+    filter role:
+      desc: The workflow option 'Filter role' limits that output to one role.
+    stops at a user:
+      desc: A run stops when it reaches a User or Contact member, waiting for their
+        message.
+    stop:
+      desc: Stopping a run lets the current member finish, then runs no more members.
+    stop ends turn:
+      desc: With the workflow option 'Stop ends turn' on, stopping a run skips
+        the members yet to run, so the user is next and the next message starts
+        a new turn.
+    input while running:
+      desc: While a chat that starts with a User member runs, the message input
+        stays visible, and Enter queues the message instead of sending it.
+    errors:
+      desc: A member that raises ends the run, and the error is kept as the chat's
+        last error.
+    turns:
+      desc: Once every member has output, the turn ends, and the next message starts
+        a new one.
+    speed:
+      desc: A chat's speed is the agent-seconds per second it may use, shared by
+        its nested workflows and agents. After each step, a step waits until the
+        chat is back within it, so one agent at 0.5 takes twice as long. Members
+        that pace themselves, like nested workflows, aren't paced again. A Speed of
+        1 isn't slowed at all, and a wait ends early once the speed is unlimited.
+    auto speed:
+      desc: While a chat's Speed is toggled off and the 'Auto speed' setting is on,
+        members of an agent with plan limits get a speed adjusted every 5 minutes
+        so the budget left under 95% of each limit lasts until it resets. Every
+        chat gets the same speed, so a chat running many subagents shares it
+        between them.
+    default behavior:
+      desc: Workflows run with the built-in default behavior unless all their members
+        share another behavior's group key.
+  Templates:
+    desc: Text fields like a Text member's or a system message are Jinja templates.
+    member outputs:
+      desc: '`{{ name_id }}` inserts the output of a member, named after its name
+        and id, or its output placeholder.'
+    params:
+      desc: '`{{ param }}` inserts a param of the workflow.'
+    blocks:
+      desc: '`{{ block }}` runs a block and inserts its output, with dashes and spaces
+        in its name as underscores.'
+    block params:
+      desc: '`{{ block(name=''value'') }}` runs a block with params, and bare names
+        are passed as params of the same name.'
+    block headers:
+      desc: A heading before a block, like `## {{ block }}`, nests the block's own
+        headings under it.
+    variables:
+      desc: Global variables can be used as `{{ variable }}`.
+    unknown names:
+      desc: An unknown name is left in the text as it is.
+    syntax errors:
+      desc: A template that doesn't parse shows a warning and is used unrendered.
+    count():
+      desc: '`count(text, regex)` gives the number of matches in a text, as in
+        conditions.'
+  Params:
+    desc: A workflow's params can be used in its templates and code.
+    passed params:
+      desc: Params passed to a run, e.g. a block's or tool's arguments, are used
+        as given.
+    defaults:
+      desc: An empty param takes the default from the workflow's params, where
+        `{app_dir}` is the app's directory.
+    inherited:
+      desc: Every workflow has `cwd` (its chat's working dir, else the app's),
+        `project_name` and `workflow_depth` (0 for the root workflow, 1 for one nested
+        in it, ...), and a nested workflow inherits its parent's params.
+    loop_count:
+      desc: A member's templates get `loop_count`, how many times the innermost loop
+        it's in has gone round this turn (0 when it's in none).
+  Conditions:
+    desc: Connections and Condition members decide which members run, using CEL
+      expressions over member outputs (by placeholder, `members` and `input_member`)
+      and `params`.
+    conditional inputs:
+      desc: A conditional connection only lets its target run when its condition
+        is true.
+    condition branches:
+      desc: A connection from a Condition member to its True or False branch only
+        lets its target run when the condition gave that result.
+    unreachable members:
+      desc: Members blocked by a condition, and everything after them, are marked
+        unreachable and skipped for the turn.
+    count():
+      desc: '`count(text, regex)` gives the number of matches in a text.'
+    invalid expressions:
+      desc: An expression that fails to compile or evaluate counts as false.
+  Loops:
+    desc: A looping connection sends the flow back to an earlier member.
+    max loops:
+      desc: The members from the loop's target to its source run again until the
+        loop has gone round its max loops.
+  Delegation:
+    desc: Members wired from a `DELEGATE OUT` are run by their source, e.g. a
+      Live Agent, instead of by the workflow.
+  Nested workflows:
+    desc: A workflow can be a member of another workflow.
+    nested output:
+      desc: A nested workflow saves its members' messages under its own id, and
+        then its final message as its output, so the members after it can use
+        it.
+    nested user:
+      desc: A User first in a nested workflow is skipped, and members wired from
+        it read the parent's inputs instead.
+  Linked members:
+    desc: A member linked to an item, like a block or an agent, takes its config
+      from the item each time the workflow loads.
+    resolved at load:
+      desc: A linked member runs with the item's current config, keeping its own
+        `group` settings.
+    linked root:
+      desc: A chat linked to an item reloads the item's config when opened.
+    missing item:
+      desc: A link to an item that no longer exists keeps the member's own config.
+    circular links:
+      desc: A link that leads back to itself is detected and the repeated member
+        is left out.
+    save back:
+      desc: Saving a linked config writes it back to the item, without its `group`
+        settings, and saves nested linked members to their own items.
+  Workflow:
+    lazy context:
+      desc: A new chat's database row is only created when it's first saved to
+        or run.
+    latest context:
+      desc: A workflow can open the latest chat of a kind.
+    chat name:
+      desc: A chat with one member is named after it, else after its member count.
+    unknown member types:
+      desc: Members of a type that isn't loaded are left out of the workflow.
+    save_message():
+      desc: Saves a message to the chat, skipping empty ones. Empty code output
+        is saved as 'The code executed without any output'.
+    send_message():
+      desc: Saves a message as the first member, or another, and runs the workflow
+        from that member. Nothing is sent while it's responding.
+    get_final_message():
+      desc: A workflow's output is its members' last assistant message, else their
+        last visible one, else their last one, ignoring hidden messages.
+    member ids:
+      desc: Members of nested workflows have dotted ids like `2.1`, and can be found
+        by them.
+    message input:
+      desc: A workflow that starts with a User member takes a message input.
+    close():
+      desc: Closing a workflow stops its open live voice sessions, including those
+        of nested workflows.
+    branch switching:
+      desc: The branches made by editing a message can be switched off, showing
+        the original messages again, and a branch switched back on by any of
+        its messages.
+  Message history:
+    desc: The history of a chat, following its branches.
+    add():
+      desc: Adds a message to the current branch with the turn it belongs to, its
+        log carrying its id.
+    update_message():
+      desc: Replaces a message's content in place, e.g. as a live transcript grows.
+    branches:
+      desc: Editing a message starts a branch. The history shows the latest active
+        branch, with the parent's messages before it, and lists the branches of
+        each message.
+    turn tracking:
+      desc: Each member's last output and its output this turn are kept, and a
+        turn ends once every member has output, unless the chat is running.
+    member inputs:
+      desc: A member with connections mapped to its Message only sees its own messages
+        and those of its inputs.
+    role filter:
+      desc: A connection can pass on only one role of its source's messages.
+    structured outputs:
+      desc: A connection can pass on one key of its source's JSON output, and a
+        source whose output isn't JSON raises an error.
+    LLM messages:
+      desc: The messages a member sends to an LLM.
+      roles:
+        desc: Other members' replies are sent as user messages, the member's own
+          as assistant messages, and unknown roles as user messages.
+      hidden roles:
+        desc: Hidden and thinking messages aren't sent.
+      preload:
+        desc: The member's preloaded Context messages are sent first.
+      max messages:
+        desc: Only the member's max messages are sent.
+      max turns:
+        desc: Only the member's max turns are sent.
+      leading replies:
+        desc: A first message that isn't the user's isn't sent, as some models
+          need the user to go first.
+      tool calls:
+        desc: Tool calls are sent on the assistant message before them, and tool
+          results as tool messages with the call's id.
+      images:
+        desc: Image messages are sent as base64 images, joined to the user message
+          before them.
+    count and last:
+      desc: Counts the messages of some roles, and gets the last one and its id.
+  Runs:
+    desc: Tracks the running workflows by chat.
+    start():
+      desc: Runs a workflow and tracks it while it runs, ending the turn on the
+        chat showing it.
+    already running:
+      desc: Starting a chat that's already running does nothing.
+    unread:
+      desc: A chat that gets a message or finishes while it isn't on screen is
+        marked new or done, and a run awaiting approval counts as new.
+    errors:
+      desc: The error of a chat's latest run is kept, and cleared when it runs again.
+    stop():
+      desc: Stops a chat's run and rejects its pending approvals.
+    tool approvals:
+      desc: A tool call can wait for the user to approve or reject it, with a notification
+        when the chat isn't on screen. Outside a tracked run there is nothing to
+        approve with.
+    stream tail:
+      desc: The text streamed but not yet saved is kept per member, and dropped
+        once saved.
+    attach():
+      desc: A chat widget showing a running chat replays what was streamed so far
+        and shows the stop button.
+    displays:
+      desc: Output streams to whichever widget shows the chat. A widget shows one
+        chat, a deleted one shows none, and showing a chat clears its unread
+        state.
+    queue_message():
+      desc: A message can be sent into a running chat through a member that takes
+        queued messages, including members of nested workflows.
+    hold_message():
+      desc: A message sent while no member can take it is held for the next agent
+        member to start, Claude Code, Codex or Agent. Messages still held when
+        the run ends are sent as a new turn, or put back in the input if the
+        run was stopped or the user isn't next. A held message can be swapped
+        for other text or dropped, and a run stopped to be resumed keeps them.
+    take_over():
+      desc: A runs manager rebuilt by a module reload keeps tracking the running
+        chats.
+  Variables:
+    desc: Global variables are saved in the database and loaded again on startup.
+  Live tools:
+    desc: Agent tools to steer the live voice session of their chat, or of the
+      chat that delegated to them.
+    say():
+      desc: Has the live voice agent say something aloud.
+    think():
+      desc: Gives the live voice agent silent context.
+    instruct():
+      desc: Gives the live voice agent new instructions.
+    hang_up():
+      desc: Ends the live voice session.
+    no session:
+      desc: The tools fail when no live voice session is open in the chat.
+  Live voice:
+    desc: GPT-Live sessions streaming audio and transcripts both ways.
+    session config:
+      desc: A session starts with the model, voice (lowercased, 'marin' by default),
+        instructions, delegation and 24 kHz PCM audio. An accepted phone call
+        is joined instead, leaving the audio format to the carrier. A session
+        that fails to start is closed and its error raised.
+    events:
+      desc: Audio, transcripts of both sides, client delegations and errors stream
+        from the session in order, followed by why it closed.
+    closed session:
+      desc: Sending to a session that isn't open does nothing.
+    close:
+      desc: Closing a session asks it to close, waits for it, and only happens
+        once.
+    wav files:
+      desc: Recorded audio is saved as 24 kHz mono 16-bit WAV files.
+    voice activity:
+      desc: Local voice detection reports when speech starts after 200 ms of sound,
+        and when it stops after 700 ms of silence.
+  Workflow configs:
+    merge_config_into_workflow_config():
+      desc: A single member's config is wrapped into a workflow, an agent's with
+        a User before it, optionally linked to the item it came from.
+    merge_multiple_into_workflow_config():
+      desc: Several member configs at positions, with connections between them,
+        are combined into one workflow.
+    get_member_name_from_config():
+      desc: A member's name, else its type's default name, and a workflow's names
+        joined, leaving out users. An unknown type warns.
+    get_avatar_paths_from_config():
+      desc: A member's avatar, else its type's default, and a workflow's own avatar
+        or its members' avatars.
+    has_live_agent():
+      desc: Whether a config is, or holds, a Live Agent.
+    is_instant_runnable():
+      desc: Whether a config is cheap to rerun, without users, LLM, media, wait
+        or notification members, including the blocks its text members use.
+    get_bubble_display_state():
+      desc: The parts of a workflow config its chat bubbles are drawn from, so a
+        change elsewhere doesn't redraw them.
+    clear_context_messages():
+      desc: Deletes a chat's messages and its branches.
+    get_entity_workflow_config():
+      desc: The workflow config of an item picked in an entity field, linked to
+        it or not.
+    compute_workflow():
+      desc: Runs a config, a workflow or not, and returns its output, from any
+        thread.
+  Module types:
+    desc: The workflows plugin adds the Members, Behaviors, Bubbles, Environments
+      and Providers module types.
+    new bubble:
+      desc: A new Bubbles module starts as a MessageBubble subclass named after
+        it.
+Members:
+  Agent:
+    desc: An LLM that replies to the conversation.
+    reply:
+      desc: The agent's reply is saved with a log of the model and messages it was
+        sent, without the API key.
+    system message:
+      desc: The system message is a template where `{{ char_name }}` is the agent's
+        name, with optional instructions and recent messages appended.
+    structured output:
+      desc: A model with a structure outputs its fields as well as its reply.
+    xml roles:
+      desc: Text in XML tags mapped to a role, e.g. `<think>`, is streamed as that
+        role, other tags are kept as text.
+    tool calls:
+      desc: Each tool call is saved with its result, in order.
+      unknown tool:
+        desc: A call to a tool that doesn't exist gets an error result.
+      invalid arguments:
+        desc: A call with arguments that aren't JSON gets an error result.
+      approval unavailable:
+        desc: A tool that needs approval fails when there's no tracked run to approve
+          it in.
+      cancelled:
+        desc: Once the run is stopped, the remaining calls get a cancelled result.
+    tool schemas:
+      desc: Workflow tools are offered with their params as a JSON schema, and app
+        tools with their method's.
+  Prompt:
+    desc: A single LLM call with the rendered prompt as the message.
+  Text:
+    desc: Outputs its rendered template text.
+  Code:
+    desc: Runs Python code in an environment, and outputs what it returns. The
+      Default environment option uses the Local one, or the built-in
+      safe_integrated one when there's no Local environment.
+    params:
+      desc: The workflow's params are passed to the code as variables.
+    errors:
+      desc: Code that raises outputs the error, and ends the run.
+    empty code:
+      desc: Empty code outputs 'No code provided'.
+    environment variables:
+      desc: '`get_os_environ(key)` reads an environment variable, failing if it
+        isn''t set. Not available in the default, safe_integrated,
+        environment.'
+    async environments:
+      desc: An environment that runs code asynchronously, like
+        safe_integrated, doesn't block the app, and stopping the workflow
+        cancels the run with no output.
+    not templated:
+      desc: Code isn't rendered as a template.
+    examples:
+      desc: The code of the `code_stats` example block runs in the Workflow
+        only environment, with its imports and params.
+      app counts:
+        desc: The code of the `code_app_counts` example block counts the app's
+          rows in the SQL only environment, with `sql.get_scalar`.
+  Condition:
+    desc: Evaluates its expression to `true` or `false`, saved as a hidden message,
+      for its branches.
+  Iterator:
+    desc: A placeholder that passes the flow on without output.
+  Probability:
+    desc: Rolls 1 to 100 and records whether it passed.
+    uniform:
+      desc: Passes when the roll is at most the probability.
+    gaussian:
+      desc: Passes when the roll is at most a probability drawn from a normal distribution,
+        limited to 0 to 100.
+  Set Variable:
+    desc: Saves a global variable, its value rendered as a template, for this
+      and later runs.
+    missing name:
+      desc: A Set Variable without a variable name fails.
+  Wait:
+    desc: Waits for its duration before the flow goes on.
+    units:
+      desc: The duration can be in seconds, minutes or hours.
+  Notification:
+    desc: Shows an in-app notification with its text, title, icon, colour and duration.
+  Query:
+    desc: Runs an SQL query on the app's database, rendered as a template.
+    results:
+      desc: Outputs the rows, as rows, a list, a dict, a header dict or a tuple.
+    scalar:
+      desc: Outputs a single value.
+    execute:
+      desc: Runs a statement and outputs the last row id.
+    errors:
+      desc: A failing query outputs its error as an error message, without ending
+        the run.
+  Git Checkpoint:
+    desc: Snapshots a repo's working tree, untracked files optionally included and
+      files matching the exclude patterns left out, as a commit under a named
+      checkpoint ref, without touching the branch or index, and outputs its hash.
+  Git Diff:
+    desc: Outputs the diff from a checkpoint or commit to another, or to the working
+      tree when 'To' is empty.
+    no changes:
+      desc: Outputs 'No changes.' when nothing changed.
+    missing checkpoint:
+      desc: Says there's no checkpoint to compare with when 'From' isn't found.
+    large diffs:
+      desc: A diff that's too long shows a per-file summary instead.
+    no repository:
+      desc: Fails when no repository is set.
+  Image:
+    desc: Outputs an image from a file, or generated by a model.
+    file:
+      desc: A picked file is output as it is.
+    model required:
+      desc: Model mode fails without a model.
+    other modes:
+      desc: URL mode isn't implemented, and other modes fail.
+    cache:
+      desc: With 'Use cache' on, the last image generated by the same model and
+        params is reused.
+    download:
+      desc: A generated file is downloaded into the images, videos or music folder
+        by its extension, without overwriting existing files.
+  Audio:
+    desc: Outputs audio from a file, or generated by a model.
+  Video:
+    desc: Outputs a video from a file, or generated by a model.
+  User:
+    desc: The person chatting. A run stops at a User until they send a message.
+    voice input:
+      desc: The mic button records a voice message, ended by toggling it off or,
+        with VAD on, by a pause, then saves it and runs the workflow.
+  Contact:
+    desc: A contact in the conversation. A run stops at a Contact until they reply.
+  Live Agent:
+    desc: A full duplex voice conversation with a GPT-Live model, until the run
+      is stopped.
+    transcript:
+      desc: Both sides of the conversation are saved as they're spoken, one message
+        per turn growing as it's spoken.
+    session params:
+      desc: The session uses the agent's model, voice and system message, where
+        `{{ char_name }}` is its name.
+    responses delegation:
+      desc: With Responses delegation, the session delegates to a backend model
+        itself. It needs a backend model, and isn't used when members are wired
+        to the agent's `DELEGATE OUT`.
+    delegates:
+      desc: The members wired to the agent's `DELEGATE OUT`, or to that of a workflow
+        it's in, each run in a chat of their own over the conversation since they
+        were last delegated to. Their progress is given to the agent silently, and
+        their reply spoken.
+    backend delegation:
+      desc: Without delegates, the backend model answers the delegation and the
+        agent speaks its reply.
+  Coding agents:
+    desc: The base of the coding agent members, which run an agent CLI in a working
+      dir over ACP and resume its session across turns.
+    not installed:
+      desc: When the agent's CLI isn't installed, says so with how to install it.
+    updates:
+      desc: The agent's message and thought chunks are joined into one message
+        per role change, and its tool calls shown once each with their result.
+    tool results:
+      desc: A tool result shows the start of its output, prefixed 'Result' or 'Error'.
+    sessions:
+      desc: A member resumes the session saved with its latest message, or with
+        session sharing on, the latest one of any member of the same agent.
+    approvals:
+      desc: The agent's permission requests, and app tools that need approval,
+        wait for the user to approve or reject them on the tool call's bubble.
+    approval unavailable:
+      desc: Without a tracked run to approve them in, permission requests are
+        rejected and app tools that need approval fail.
+    subscription:
+      desc: With 'Use subscription login' on, the agent doesn't see the app's API
+        keys and signs in with its subscription.
+    stopped processes:
+      desc: Everything a run's CLI spawns is tagged, so it can all be killed when
+        the run stops or the app quits.
+    agent kinds:
+      desc: Items of an agent, like skills and plans, name the agent in their kind,
+        optionally scoped to a project.
+    member types:
+      desc: The loaded coding agent member types can be listed and found by agent
+        name.
+
+WorkflowSettings:
+  desc: The workflow editor. Its config holds every member in view, the params panel
+    toggles from the toolbar, and members can be added, edited and deleted. A workflow
+    that isn't editable hides the editor.
+  Toolbar panels:
+    params:
+      desc: Workflow Params toggles a panel listing the workflow's parameters (name,
+        description, type, required, default). Adding or deleting a row saves them.
+    description:
+      desc: Description toggles a panel where typing saves the workflow's description.
+    options:
+      desc: Workflow Options toggles a panel with the filter role, the member options,
+        Confirm (ask before each call when used as a tool) and Stop ends turn,
+        saved in the workflow's options.
+    one at a time:
+      desc: Opening one panel closes whichever other panel was open.
+  Add member:
+    grouped by kind:
+      desc: The Add button lists the member types under a header per kind (e.g. Flow,
+        System).
+    single:
+      desc: Picking a simple member type (e.g. Wait) attaches a ghost member to the
+        cursor, and clicking the graph places it with its default name.
+    from a list:
+      desc: Agents and blocks open a picker of saved items first. Its blank row (e.g.
+        Empty agent) adds a new member of that type.
+    cancel:
+      desc: Esc while a ghost member follows the cursor removes it without adding
+        anything.
+    graph menu:
+      desc: Right-clicking the graph opens the toolbar's actions as a menu, with Add
+        as a submenu of member types.
+  Select member:
+    desc: Selecting one member shows its settings under the graph. Selecting several,
+      or clicking the background, hides them.
+  Edit member:
+    desc: Editing a member's settings saves them into the workflow's config.
+  Move member:
+    desc: Dragging a member saves its new position.
+  Delete:
+    cancel:
+      desc: Delete tints the selected items red and asks for confirmation. Cancel
+        keeps everything.
+    confirm:
+      desc: Ok removes the selected member along with its connections.
+    delete key:
+      desc: The Delete key deletes the selected items, after the same confirmation.
+    only with several members:
+      desc: Copy, Paste, Delete, Group and Explode are hidden until the workflow has
+        more than one member besides the user.
+  Connections:
+    connect:
+      desc: Clicking a member's output point starts a connection, and clicking another
+        member's input point saves it. One into an agent or user maps the source's
+        Output to its Message.
+    loop back:
+      desc: A connection back to an earlier member becomes a looper, drawn as a loop.
+    self and duplicate:
+      desc: Connecting a member to itself, or adding a connection that already exists,
+        does nothing. Esc cancels the connection being drawn.
+    cancel:
+      desc: Clicking the background while drawing a connection cancels it.
+    select:
+      desc: Selecting a connection shows its settings under the graph.
+  Copy and paste:
+    toolbar:
+      desc: Copy puts the selected members, and the connections between them, on
+        the clipboard. Paste attaches copies to the cursor, placed with a click.
+    keyboard:
+      desc: Ctrl+C and Ctrl+V in the graph copy and paste.
+    other clipboard text:
+      desc: Paste does nothing when the clipboard doesn't hold copied members.
+  Group:
+    desc: Group (with several items selected) replaces the selected members with
+      one nested workflow member holding them and the connections between them.
+  Explode:
+    desc: Explode (with one nested workflow selected) replaces it with its members
+      and their connections. It's disabled for any other selection.
+  Nested workflow:
+    desc: Selecting a nested workflow member shows its own editor. Selecting a member
+      inside it hides the parent graph and shows a 'Close edit mode' back button,
+      and its edits save into the parent workflow.
+  Compact view:
+    desc: A workflow of just a user and an agent, or of a single simple member,
+      hides the graph and shows that member's settings straight away, with the
+      member options in the header. Adding another member shows the graph.
+  Save as:
+    agent:
+      desc: Save As > Save as Agent asks for a name and adds an agent with the workflow's
+        config.
+    block:
+      desc: Save as Block adds a block with the workflow's config.
+    tool:
+      desc: Save as Tool adds a tool with the workflow's config.
+    task:
+      desc: Save as Task adds an idle scheduled task with the workflow's config.
+    cancel:
+      desc: Cancelling the name prompt saves nothing.
+    name already exists:
+      desc: An agent or tool name that's taken shows 'Name already exists'.
+  Header:
+    name:
+      desc: Editing the workflow's name in the header saves it, renaming the item.
+    unlink workflow:
+      desc: A workflow linked to a saved item shows an unlink button. After
+        confirming, the workflow is unlinked, and No keeps the link.
+  Linked member:
+    desc: A member linked to a saved item shows that item's current config, and
+      its edits are saved back to the item. Its header's unlink button detaches it.
+  Member header:
+    name:
+      desc: Editing the name in a selected member's header saves it in the member's
+        config.
+    member options:
+      desc: The member options popup sets its output role, output placeholder and
+        whether its chat bubbles are hidden.
+    condition button:
+      desc: The condition button is shown for members that allow a run condition,
+        and hidden for those that don't, such as the user.
+  Not editable:
+    desc: A workflow that isn't editable, such as a task's chat, hides its editor
+      and its name can't be edited.
+  Chat header:
+    title:
+      desc: In a chat, the header has the chat's title. Editing it renames the chat.
+    previous and next:
+      desc: Previous and next (shown while hovering the header) open the chat before
+        or after this one of the same kind. Next is disabled when there's no later
+        chat.
+    info:
+      desc: The info button shows the chat's context id, leaf id and branches.
+    collapse:
+      desc: The chat page's settings button hides and shows the workflow editor.
+  View options:
+    desc: In a chat, the View menu toggles showing hidden bubbles, nested bubbles
+      and the mini view, saved in the workflow's options. Outside a chat they aren't
+      offered.
+  Next member highlight:
+    desc: In a chat, the member expected to run next is highlighted in the graph.
+  Graph navigation:
+    rubber band:
+      desc: Dragging on the graph background selects the members inside the rectangle.
+    pan:
+      desc: Ctrl+dragging scrolls the graph.
+  agent_visualisation():
+    desc: Describes the workflow to an agent in `view_ui`, listing each member (nested
+      ones indented) with its id, type and name, which is selected, and the connections,
+      marking loopers.
+Member settings:
+  Agent:
+    desc: An agent's settings have Messages, Preload, Tools, Computer Use and Voice
+      tabs.
+    messages:
+      desc: Messages holds the model, Display markdown, the optional Max messages
+        and Max turns, and the system message.
+    preload:
+      desc: Preload holds messages (role, content, type) added before the chat.
+    tools:
+      desc: Tools lists the tools the agent can call, added from a picker of saved
+        tools and removed with Delete.
+  Agent context:
+    defaults:
+      desc: Edits a directory's coding agent context files (CLAUDE.md, AGENTS.md,
+        ...) as one text, with a checkbox per file. In a directory without context
+        files, the first agent's files are checked and the open buttons are hidden.
+    no directory:
+      desc: Without a directory the editor is disabled.
+    auto-write:
+      desc: With Auto-write on, edits to the text are rendered and written to the
+        checked files straight away, and each written file gets an open button.
+    uncheck deletes:
+      desc: Unchecking a file that exists asks whether to delete it. Yes deletes
+        it, No keeps it.
+    write:
+      desc: With Auto-write off, Write renders the text into the checked files and
+        reports where it wrote. A template that doesn't render writes nothing and
+        shows the error.
+    expensive template:
+      desc: A text using a block that can't be instantly run pauses auto-write,
+        with a warning, until it's written with Write.
+    conflicts:
+      desc: Several copies of a file, or files that differ, show a warning on load
+        and pause auto-write until Write overwrites the first copy.
+  Agent tools:
+    desc: The app and workflow tools a coding agent can call, picked from the saved
+      tools (each only once) and removed with Delete.
+  Code:
+    desc: The language, environment and code of a code block.
+  Condition:
+    desc: The CEL expression a condition evaluates, 'true' by default.
+  Git checkpoint:
+    desc: The repository, checkpoint name, expiry, exclude patterns and whether
+      to include untracked files, with defaults for the current project.
+  Git diff:
+    desc: The repository, the From and To checkpoints or commits, and the exclude
+      patterns of a diff.
+  Connection settings:
+    loop:
+      desc: Loop makes a connection a looper, and shows Max loops.
+    circular reference:
+      desc: Turning Loop off on a connection that closes a cycle shows 'Circular
+        reference detected' and keeps it a looper.
+    conditional:
+      desc: Conditional shows the condition the connection is followed on.
+    branch:
+      desc: A connection from a condition member shows which branch (True or False)
+        it follows.
+    mappings:
+      desc: Mapping rows (source to target) can be added and removed.
+  Live agent:
+    desc: A live agent's GPT-Live model, delegate roles, delegate prompt and system
+      message.
+  Media:
+    desc: Image, audio and video members have a file path, a Model or URL tab and
+      a preview row.
+    path:
+      desc: The path field holds the media file the member uses.
+    tabs:
+      desc: The open tab, Model or URL, is saved as the member's mode.
+    image url:
+      desc: An image's Use URL button shows the entered URL in the preview. An empty
+        URL does nothing.
+    download:
+      desc: A video or audio URL's Download button downloads it with yt-dlp and shows
+        it in the preview, or shows 'Download failed'. An empty URL does nothing.
+    generate:
+      desc: The model tab's Generate button is only shown in a chat. Its collapse
+        toggle collapses the preview.
+  Previews:
+    select and use:
+      desc: The preview row shows a member's generated or downloaded media. Clicking
+        one selects it and shows Use, which sets the member's path to it.
+    double-click:
+      desc: Double-clicking a preview uses it straight away.
+  Notification:
+    desc: A notification's icon, duration, optional title, color and text.
+  Probability:
+    desc: Uniform mode has one probability slider. Gaussian mode swaps it for mean
+      and spread sliders.
+  Prompt:
+    desc: The model and prompt text of a prompt block.
+  Query:
+    desc: The query and its method. The return type is only shown for Results.
+  Set variable:
+    desc: The variable's name and value.
+  Text:
+    desc: The text of a text block.
+  User:
+    desc: The user's message template and Enable VAD for voice input.
+  Wait:
+    desc: How many seconds to wait.
+  Workflow results:
+    single image:
+      desc: Running a saved item's workflow on a file (e.g. from the image studio)
+        hands back the one image it produces.
+    several images:
+      desc: Several results open a Workflow Results popup to pick one with Use or
+        a double-click, which closes it.
+    no image:
+      desc: A run that produces no image says so, and one whose workflow can't be
+        loaded says it couldn't load it.
+    result parsing:
+      desc: Only existing image files (not the input file, nor audio or video) and
+        pending generation requests count as results.
+
+Chat:
+  desc: The main page for talking to agents. Every chat is a workflow, whose editor
+    sits above the messages, with the message input below.
+  send a message:
+    desc: Sending a message in the chat page saves it and the agent's response
+      to the chat.
+  Switching pages:
+    desc: Leaving the chat page and coming back shows the same chat.
+  New chat:
+    copies the workflow:
+      desc: Clicking the Chat button while on the chat page opens a new, empty chat
+        with the same workflow as the last one, and enables the previous chat arrow.
+    not saved until the first message:
+      desc: A new chat isn't saved until its first message is sent.
+    empty chat is kept:
+      desc: Clicking the Chat button on a chat without messages keeps it, rather
+        than opening another one.
+  Title:
+    rename:
+      desc: The chat's title can be edited in the header, and is saved as you type.
+    auto title:
+      desc: After the first message of an untitled chat, the auto-title model from
+        the System settings writes its title, using the auto-title prompt.
+    typed title kept:
+      desc: A title typed before the first message isn't replaced by an auto title.
+    auto title off:
+      desc: Without an auto-title model, chats stay untitled.
+  Browse chats:
+    previous:
+      desc: The left arrow in the header, shown on hover, opens the previous chat
+        of the same kind.
+    next:
+      desc: The right arrow opens the next chat of the same kind.
+    last chat:
+      desc: On the newest chat, the right arrow stays put and is disabled.
+  Context info:
+    desc: The `i` button in the header shows the chat's context id, leaf id and
+      branches.
+  Input:
+    send with Enter:
+      desc: Enter sends the message and clears the input.
+    new line:
+      desc: Shift+Enter adds a new line instead of sending.
+    empty message:
+      desc: Enter does nothing while the input is empty or only whitespace.
+    code block shortcut:
+      desc: Ctrl+B inserts an empty fenced code block, with the cursor inside it.
+    draft:
+      desc: Unsent text in the input is saved a second after typing, and restored
+        when the app is restarted.
+    queued while running:
+      desc: Enter while the chat is running sends the text into the running turn,
+        if a member takes queued messages. Otherwise it's held for the next agent
+        member. Either way the input clears and the text is queued.
+    Run button:
+      desc: When the next member isn't a user, the text input and mic are hidden
+        and the send button just says Run, which runs the workflow.
+    workflow params:
+      desc: The workflow's params are shown as fields above the input, and their
+        values are passed to the workflow when it runs.
+    voice input:
+      desc: The mic button toggles voice capture for the user member. It's shown
+        only when a user is next.
+  Instant run:
+    desc: The lightning button is offered only for workflows that are cheap to
+      rerun (no users, agents, media or waits), and starts checked. While on, editing
+      the workflow reruns it, replacing its messages, once you've run it yourself.
+    hidden for costly workflows:
+      desc: Workflows with an agent or a user don't show the lightning button.
+    before the first run:
+      desc: Editing the workflow doesn't rerun it until you've run it once.
+    reruns on edit:
+      desc: After a run, editing the workflow reruns it and replaces its output.
+    turned off:
+      desc: Unchecking the lightning button stops edits from rerunning the workflow.
+  Attachments:
+    dropped files:
+      desc: Files dropped on the window are listed above the input, each with a
+        thumbnail or file icon and a remove button.
+    send images:
+      desc: Image attachments are sent as image messages before the text, and leave
+        the bar. Other files stay attached.
+    remove:
+      desc: An attachment's remove button takes it off the bar.
+  Queued messages:
+    desc: Messages queued while the chat runs show as dashed bubbles after its
+      messages, until a member takes them. Ones already sent to Claude Code are
+      read-only.
+    click to edit:
+      desc: Clicking a held message moves it into the input, and the input's text,
+        if any, takes its place in the queue.
+    up arrow:
+      desc: Up in an empty input moves the last held message into it.
+    persisted:
+      desc: Held messages are saved when the app quits and restored on startup,
+        and a reload keeps them queued for the resumed chat.
+  Stop a response:
+    desc: While the chat is running the send button stops it. The run ends after
+      the current member finishes, and later members don't run.
+  Workflow editor:
+    toggle:
+      desc: The cog in the header hides or shows the workflow editor above the messages.
+    messages shown once there are some:
+      desc: Below the workflow editor, an empty chat shows only the input. The messages
+        appear with the first one.
+  Member chat bar:
+    desc: With the editor hidden, a chat with a single agent shows the agent's model
+      field above the messages. It's hidden while the editor is shown, and for members
+      without chat bar fields.
+  Messages:
+    paging:
+      desc: A long chat only loads its latest 30 visible messages.
+    load older:
+      desc: Scrolling up near the top loads older messages, keeping the scroll position.
+    auto scroll:
+      desc: The chat opens scrolled to the bottom, and stays there as new messages
+        arrive.
+    step groups:
+      desc: A run of minor messages (tool calls, results, thinking...) from one member
+        folds into a collapsed "N steps" group once a main message follows. The header
+        counts the lines added and removed by edits in the project, and expands or
+        collapses the group.
+    single steps:
+      desc: A single minor message isn't put in a group.
+    avatars and names:
+      desc: In group chats (more than two named members) each message shows its member's
+        avatar and name, depending on the Display settings. Clicking an avatar opens
+        the message's log.
+    two-member chats:
+      desc: Chats with just you and one member show neither names nor avatars.
+    waiting bar:
+      desc: In group chats a bar shows which member is expected next. When it isn't
+        a user, its play button resumes the workflow with that member.
+    hidden bubbles:
+      desc: Messages from members set to hide their bubbles, and hidden messages,
+        aren't shown, unless the workflow's 'show hidden bubbles' option is on (hidden
+        messages never are).
+    nested bubbles:
+      desc: Messages of members inside a nested workflow are only shown with the
+        workflow's 'show nested bubbles' option, which hides the nested workflow's
+        own copy of its output instead.
+    collapse large bubbles:
+      desc: Messages taller than the collapse ratio of the window, except the last,
+        are collapsed with a fade. Their collapse button expands and collapses them.
+    expand by clicking:
+      desc: Clicking a collapsed message expands it.
+    markdown toggle:
+      desc: User and assistant messages are rendered as markdown, and their code button
+        switches to the raw text and back.
+    hover buttons:
+      desc: A message's buttons are only shown while the mouse is over it.
+  Context menu:
+    copy:
+      desc: Right-clicking a message offers the standard text actions, like Select
+        All and Copy.
+    search the web:
+      desc: Searches the web for the selected text of the message, or all of it.
+    view log:
+      desc: Opens a window with the message's log, if it has one.
+    goto member:
+      desc: Selects the message's member in the workflow editor.
+    no log:
+      desc: Messages without a log don't offer View log or Goto member.
+    delete message:
+      desc: Deletes the message after confirmation and reloads the chat.
+    delete cancelled:
+      desc: Answering No keeps the message.
+  Edit and resend:
+    edit:
+      desc: Clicking your own message lets you edit its raw text.
+    resend:
+      desc: The send button on an edited message starts a new branch from it, keeping
+        the old one, and runs the workflow again.
+    branches:
+      desc: A message with branches shows back and next arrows on hover, which switch
+        between its branches and the messages that follow them.
+    empty message:
+      desc: Resending an emptied message does nothing.
+    delete refused with branches:
+      desc: Deleting a message that has branches is refused with a warning.
+  Bubbles:
+    Code:
+      autorun:
+        desc: The last code message counts down from 5, then runs. Hovering it pauses
+          the countdown.
+      cancel autorun:
+        desc: Clicking the countdown cancels the autorun.
+      run:
+        desc: Code messages can be edited, and their run button runs the code and
+          sends its output to the workflow, which carries on. Rerunning an earlier
+          message starts a new branch.
+    Tool:
+      display:
+        desc: A tool call shows the tool's name and a field for each of its params,
+          filled with the call's arguments.
+      rerun:
+        desc: The run button reruns the tool with the edited params, sends its result
+          and continues the workflow.
+      goto tool:
+        desc: The tool button opens the Tools page with the tool selected.
+      approval:
+        desc: While the run awaits your approval of the call, Approve and Reject buttons
+          are shown under it, and go away once one is clicked.
+    Result:
+      output:
+        desc: A tool result shows its output as plain text.
+      invalid:
+        desc: A result that isn't valid JSON shows 'Error parsing result'.
+    Thinking:
+      desc: Thinking is collapsed to 'Show thinking'. Clicking it shows or hides
+        the thoughts.
+    Agent tool:
+      summaries:
+        desc: A coding agent's tool use is summarised by tool, e.g. a Bash command
+          and its description, a file read with its line range relative to the project,
+          a web search, a plan, or the tool's arguments.
+      diff:
+        desc: A file edit shows a diff table with the lines added and removed, and
+          a link to the file.
+      open diff file:
+        desc: Clicking the file link opens it in the project's file tree, or else
+          in the default app.
+      approval:
+        desc: While the run awaits approval of the tool use, its prompt and tick and
+          cross buttons are shown, which approve or reject it.
+    Agent tool result:
+      desc: A coding agent's tool result is collapsed to 'Show result'. Clicking it
+        shows or hides the result.
+    Question:
+      options:
+        desc: An agent's question shows its text and numbered options, with their
+          descriptions, and a row for a custom answer.
+      keyboard:
+        desc: Up, down and Tab move between options, and Enter picks one and shows
+          the next question.
+      multi select:
+        desc: For multi-select questions Space ticks options, and Enter sends the
+          ticked ones. Enter with none ticked does nothing.
+      free text:
+        desc: A custom answer can be typed in the last row. After the last question
+          the answers go back to the agent and the options are disabled. Enter with
+          no text does nothing.
+      double click:
+        desc: Double-clicking an option picks it.
+    Image:
+      preview:
+        desc: An image message shows the image.
+      generating:
+        desc: An image still being generated shows 'Generating image...'.
+      errors:
+        desc: A missing or unreadable image file, or a message without a path, shows
+          an error instead.
+      open media:
+        desc: Media messages have buttons to open the file in the default app,
+          or its folder. Without a file they warn 'No file found'.
+    Audio:
+      player:
+        desc: An audio message shows a player for its file.
+      missing file:
+        desc: A missing file shows its name, and a message that isn't valid shows
+          'Error parsing audio'.
+    Video:
+      player:
+        desc: A video message shows a player for its file.
+      no path:
+        desc: A video message without a path or URL says so.
+    Other roles:
+      desc: Output, instruction and system messages are shown as plain bubbles.
+
+Pages:
+  Agents:
+    desc: A main page listing the agents, with the selected agent's workflow
+      editor beside it. Rows can't be edited in place.
+    avatars:
+      desc: Each agent row shows the avatar from its config.
+    chat on double-click:
+      desc: Double-clicking an agent opens a new, unsaved chat with it on the
+        Chat page.
+    rename:
+      desc: Rename in the context menu renames the agent, and the name in its
+        config.
+    duplicate:
+      desc: Duplicate in the context menu asks for a name and adds a copy of
+        the agent with the same config.
+    pin:
+      desc: Pin in the context menu moves the agent to the top of the list,
+        and Unpin moves it back.
+    search:
+      desc: The Search button shows a box that filters the agents by name.
+    folder settings:
+      desc: Selecting a folder shows its settings instead of the agent editor,
+        and changing its name there renames the folder.
+  Blocks:
+    desc: A page listing the blocks, with the selected block's workflow editor
+      and a chat to run it beside it.
+    grouped by project:
+      desc: A project's blocks are grouped under the project's name, other
+        blocks are at the top level.
+    sub-blocks:
+      add:
+        desc: Add sub-item in the context menu adds a block nested under the
+          selected one, with its kind.
+      delete parent:
+        desc: Deleting a block with sub-blocks warns that they'll be moved to
+          the parent folder. Cancelling keeps both.
+  Contacts:
+    desc: A main page listing the contacts, with the selected contact's
+      settings beside it.
+    contact details:
+      desc: A contact's settings have its type (Individual or Company),
+        company, phone number and email.
+      type options:
+        desc: The type is Individual by default, or Company.
+      saved:
+        desc: The phone number and email typed in are saved to the contact.
+    call:
+      button:
+        desc: The Call button phones the selected contact's number through the
+          telephony plugin.
+      context menu:
+        desc: Call in the context menu places the same call.
+      no phone number:
+        desc: A contact without a phone number shows a warning instead.
+      telephony not loaded:
+        desc: Without the telephony plugin a warning says it isn't loaded.
+      nothing selected:
+        desc: With a folder selected instead of a contact, Call does nothing.
+  Chats:
+    desc: A main page listing the chats, newest message first, with a button
+      on each row to open it.
+    member summary:
+      desc: Each row shows who the chat is with, its agent's name for a one
+        agent chat, else its number of members.
+    no initial selection:
+      desc: Opening the page doesn't select a chat.
+    kind filters:
+      desc: The Chat, Project, Block, Tool and Task buttons show the chats of
+        that kind.
+    project chats grouped:
+      desc: Project chats are grouped under their project's name.
+    search:
+      desc: The Search box filters the chats by their name or the names of
+        their members.
+    open chat:
+      chat button:
+        desc: The chat button of a row opens that chat on the Chat page.
+      double-click:
+        desc: Double-clicking a row opens that chat on the Chat page.
+    delete chat:
+      cancel:
+        desc: Delete asks to confirm permanently deleting the chat, cancelling
+          keeps it.
+      confirm:
+        desc: Confirming deletes the chat.
+    load more on scroll:
+      desc: Chats are loaded 100 at a time, scrolling to the bottom loads the
+        next ones.
+  Environments:
+    desc: A settings page listing the code environments, with the selected
+      one's type and settings beside it.
+    environment type:
+      docker:
+        desc: The Docker type shows the Docker settings.
+      safe_integrated:
+        desc: The safe_integrated type shows its allowed imports, app methods,
+          timeout and memory limit.
+      other types:
+        desc: Any other type hides the Docker and safe_integrated settings.
+    image source:
+      desc: Pull image shows the image name to pull, Build from Dockerfile
+        shows a Dockerfile picker instead.
+    container settings:
+      desc: The container's working dir and network mode are saved to the
+        environment.
+    container controls:
+      start:
+        desc: Start starts the container and the label shows Running.
+      stop:
+        desc: Stop stops the container and the label shows Stopped.
+      error:
+        desc: An error starting the container is shown in the label.
+    port mappings:
+      desc: Rows of host and container ports, added and removed with the
+        tree's buttons, saved to the environment.
+    volume mounts:
+      desc: Rows of host path, container path and mode, saved to the
+        environment.
+    environment variables:
+      desc: Rows of variables and values for the container, saved to the
+        environment.
+    reloads environments:
+      desc: Editing an environment reloads the environments, so a renamed one
+        is used by its new name.
+  Models:
+    desc: A settings page listing the model providers (APIs) with their client
+      and API keys, and the selected provider's models below.
+    client key:
+      desc: A provider's client key can be edited in its row.
+    kind tabs:
+      desc: A provider shows a tab for each kind of model it has (Chat, Video,
+        Image, Audio, Text or 3D), each with a Models and Config tab.
+    models list:
+      desc: A kind's Models tab lists the provider's models of that kind.
+    model parameters:
+      desc: Selecting a model shows the fields of its input parameters.
+    add model:
+      desc: Adding a model in a kind's Models tab adds it to that provider and
+        kind.
+    model name:
+      desc: The model name typed in a model's settings is saved to it.
+    delete model:
+      desc: Deleting a model removes it after confirmation.
+    current model:
+      desc: The Generate button uses the selected model's name, kind, provider
+        and parameters, or nothing without a model name.
+    sync models:
+      cancel:
+        desc: The Sync models button asks to confirm resetting the providers
+          and models, answering No changes nothing.
+      confirm:
+        desc: Answering Yes restores the known models, keeps the API keys and
+          says the models synced.
+  Plans:
+    desc: A page of plans, grouped by their coding agent. Each plan is a
+      markdown file in its agent's plans folder, edited above a chat with the
+      agent that edits the file.
+    grouped by agent:
+      desc: Plans are grouped under their agent's name.
+    new plan:
+      file created:
+        desc: The new plan's `<name>.md` file is created in its agent's plans
+          folder and the plan is selected.
+      selected agent:
+        desc: The plan goes to the agent of the selected plan or agent group.
+      name taken:
+        desc: A name the agent already has shows a warning and adds nothing.
+      cancel:
+        desc: Cancelling the name prompt adds nothing.
+    editor:
+      desc: Selecting a plan shows its file, and editing it writes the file.
+    external edits:
+      desc: When the open plan's file changes on disk, the editor shows the
+        new text.
+    disk sync:
+      new file:
+        desc: A plan file added to a plans folder outside the app appears in
+          the tree.
+      removed file:
+        desc: A plan whose file is deleted outside the app is removed from the
+          tree.
+    rename:
+      desc: Rename asks for a new name, renames the plan's file and saves the
+        name as a filename.
+      invalid name:
+        desc: A name without letters or numbers shows a warning and asks
+          again.
+      name taken:
+        desc: A name another plan of the agent has shows a warning and asks
+          again.
+      cancel:
+        desc: Cancelling keeps the name.
+    delete:
+      desc: Deleting a plan removes its file.
+    plan chat:
+      desc: Each plan has its own chat with its agent, working in the plans
+        folder and told to edit the plan's file. It's created the first time
+        the plan is selected and reused after.
+    move to another agent:
+      desc: Moving a plan into another agent's group moves its file to that
+        agent's plans folder.
+    not bakeable:
+      desc: Plans can't be baked, the context menu has no Bake.
+    chat rows:
+      desc: A plan's chat maps to the plan's row, for the running and unread
+        marks.
+  Skills:
+    desc: A page of skills, grouped by their coding agent. Each skill is a
+      `SKILL.md` file in its own folder, with a description and content.
+    new skill:
+      file created:
+        desc: The new skill's folder and `SKILL.md`, with its name in the
+          frontmatter, are created and the skill is selected.
+      selected agent:
+        desc: The skill goes to the agent of the selected skill or agent
+          group.
+      name taken:
+        desc: A name the agent already has shows a warning and adds nothing.
+      no coding agents:
+        desc: Without a coding agent plugin a warning asks to enable one, and
+          nothing is added.
+    editor:
+      desc: Selecting a skill shows its description and content from its
+        file, and editing them writes the file.
+      description on one line:
+        desc: Line breaks in the description are saved as spaces.
+    in-app only:
+      desc: The In-app only option is saved to the skill, so it's never
+        shown to terminal sessions.
+    external edits:
+      desc: When the open skill's file changes on disk, the editor shows the
+        new description and content.
+    disk sync:
+      new folder:
+        desc: A skill folder added outside the app appears in the tree.
+      removed folder:
+        desc: A skill whose folder is deleted outside the app is removed from
+          the tree.
+    rename:
+      desc: Rename asks for a new name, moves the skill's folder and updates
+        the name in its frontmatter.
+      invalid name:
+        desc: A name without letters or numbers shows a warning and asks
+          again.
+      name taken:
+        desc: A name another skill of the agent has shows a warning and asks
+          again.
+    delete:
+      desc: Deleting a skill removes its folder.
+  Tools:
+    desc: A page listing the tools in folders, with the selected tool's
+      workflow editor and a chat to run it beside it.
+    tool folders:
+      desc: Tools are shown in their folders.
+    app tools:
+      desc: The tools the app gives agents to control its UI are listed under
+        Application, grouped by their module.
+      details:
+        desc: Selecting one shows its description and code, read-only, in
+          place of the workflow editor.
+      not deletable:
+        desc: Delete does nothing for an app tool.
+  Usage:
+    desc: A page with a card per coding agent that reports its usage, showing
+      its plan, an error such as not being logged in, a bar per plan limit with
+      the percent used and when it resets, and its sessions, tokens and active
+      days over the last 30 days, with a chart of its tokens per day by model.
+    refresh:
+      desc: Refresh reloads every card and shows when. Opening the page reloads
+        it when it's over a minute old.
+    Claude:
+      desc: Plan limits come from the endpoint behind Claude Code's `/usage`,
+        with the subscription login of `~/.claude/.credentials.json`, and tokens
+        from the session logs in `~/.claude/projects`.
+    Codex:
+      desc: Plan limits come from `codex app-server`, and tokens from Codex's
+        thread database, each thread counted on the day it was last updated.
+    Grok:
+      desc: The plan's usage is what `grok usage` prints, or its error, e.g.
+        that it only shows inside grok, and tokens come from the `usage.json`
+        of each session in `~/.grok/sessions`.
+    Muse:
+      desc: Plan limits come from `muse usage --json`, and tokens from the model
+        calls in the session logs in `~/.local/share/muse/sessions`.
+  Voices:
+    desc: A page listing the cloned voices, with the selected voice's model,
+      reference audio and texts beside it.
+    voice settings:
+      desc: The reference text and preview text typed in a voice's settings
+        are saved to it.
+    preview:
+      desc: Preview generates the preview text in the voice and plays it.
+      default text:
+        desc: Without a preview text a default sentence is used.
+      error:
+        desc: A failed preview shows a warning with the error.
+    sync voice models:
+      desc: The Sync voice models button syncs the known voice cloning models
+        of each provider as audio models, then says they synced.
+      missing provider:
+        desc: A provider that isn't loaded is skipped.
+
+Managers:
+  desc: The workflow plugin's managers, each loaded on startup as an attribute of
+    the system manager, holding the rows of its table or other live state.
+  agents:
+    desc: Agents are entities of kind AGENT whose config is a workflow.
+    add():
+      desc: Adding an agent stores an AGENT entity whose workflow is named after
+        it.
+    scoped to agents:
+      desc: The agent tools only list and get AGENT entities, never contacts.
+  contacts:
+    desc: Contacts are entities of kind CONTACT whose config is a workflow.
+    add():
+      desc: Adding a contact stores a CONTACT entity with a contact config named
+        after it.
+    scoped to contacts:
+      desc: The contact tools only list and get CONTACT entities, never agents.
+  apis:
+    desc: Holds every API's keys and config by name.
+    load():
+      desc: An API key or client key starting with `$` is read from that environment
+        variable, empty when it's unset.
+    delete():
+      desc: Deleting an API also deletes its models.
+    no agent tools:
+      desc: APIs aren't offered to agents as item tools, as they hold API keys.
+  models:
+    desc: Holds every model's config by (provider, kind, model name), along with
+      its alias, API and metadata.
+    load():
+      desc: Loads every model joined with its API, skipping models with no provider.
+    add_model():
+      desc: A model's own config overrides its API's config. The API key is added,
+        read from the environment when it starts with `$` (`NA` when unset). Invalid
+        metadata becomes empty.
+    get_model():
+      desc: Returns a model's config, or raises an error naming a model that isn't
+        loaded.
+    run_model():
+      desc: Runs a model through its provider, raising an error for an unknown provider.
+    stale media:
+      desc: Before a model runs, media params whose hosted URL has expired are re-uploaded
+        from their local file, swapped into the params and into every stored config
+        holding them, with a notification.
+      missing local file:
+        desc: Expired media whose local file is gone can't be re-uploaded, which
+          is shown in a 'Media missing' notification.
+      live media untouched:
+        desc: Media whose URL is still reachable, and plain values, are left as
+          they are.
+    delete():
+      desc: Deleting a model removes only that model.
+    no agent tools:
+      desc: Models aren't offered to agents as item tools, as rows need an API.
+  providers:
+    desc: Holds an instance of every provider module by name.
+    load():
+      desc: Creates an instance of each provider module once, keeping existing ones
+        when loaded again.
+    Provider:
+      desc: The base of every provider, with shared request helpers and OpenAPI
+        schema conversion.
+      _get_api_key():
+        desc: Reads the provider's API key from its API row, from the environment
+          when it starts with `$`.
+      _headers():
+        desc: Bearer auth and JSON content type headers.
+      _prepare_model():
+        desc: Merges a model's stored config into its params and returns the model
+          name, API key and request arguments without the key and base URL.
+      _media_url():
+        desc: A media upload value (`url` and `local_path`) becomes its URL, anything
+          else is passed through.
+      _queued():
+        desc: Yields the queued request (id, model, provider) as JSON.
+      polling not implemented:
+        desc: The base provider raises NotImplementedError for request status and
+          results.
+      resolve_schema():
+        desc: Resolves a JSON schema to a single type. A null choice makes it nullable,
+          number is preferred over integer (taking `le`/`ge` bounds), an enum over
+          a string and an array over a string. `allOf` schemas are merged, and only
+          null choices resolve to null.
+      convert_openapi_property():
+        desc: Converts an OpenAPI property into a field schema.
+        types:
+          desc: OpenAPI types map to field types, unknown ones to text. Enums become
+            combo choices.
+        media uploads:
+          desc: URI strings, and properties titled image, video or audio (or their
+            `_url` forms), become media uploads.
+        titles and defaults:
+          desc: Titles lose a trailing ' url' or ' urls', descriptions become tooltips
+            and text defaults to ''. Nullable properties get a toggle.
+        prompt fields:
+          desc: Prompt and lyrics properties become stretching multi-line fields
+            with XML highlighting, prompts wrapping their text.
+        lists:
+          desc: Lists of URIs, or titled '... urls', are lists of media uploads
+            labelled on top.
+        number bounds:
+          desc: Numbers take their minimum and maximum, defaulting to the type's
+            full range.
+      convert_all_openapi_properties():
+        desc: Converts all properties, in the given order first. With required
+          fields, optional ones get a toggle, except booleans with a default. Consecutive
+          stretching fields share a row.
+  blocks:
+    desc: Holds every block's config by name, with dashes and spaces in names as
+      underscores.
+    add():
+      desc: Adding a block stores it with a text config named after it.
+    compute_block_async():
+      desc: Runs a block by name (dashes and spaces become underscores) with optional
+        params and returns its output.
+    format_string():
+      desc: Renders a template with variables, member outputs, workflow params
+        and blocks.
+      variables:
+        desc: '`{{ name }}` inserts a variable or an extra value passed in.'
+      member outputs:
+        desc: '`{{ name_id }}` inserts the last output of a workflow member, named
+          after its output placeholder, else its name and id, lowercased.'
+      workflow params:
+        desc: '`{{ param }}` inserts a param of the workflow, overriding a variable
+          of that name.'
+      blocks:
+        desc: '`{{ block }}` inserts the output of a block.'
+      block params:
+        desc: '`{{ block(name=''value'') }}` runs a block with params.'
+      positional params:
+        desc: '`{{ block(topic) }}` passes the value of `topic` as the `topic`
+          param.'
+      block results cached:
+        desc: A block used several times with the same params runs once per render.
+      header nesting:
+        desc: A heading before a block, like `## {{ block }}`, shifts the block's
+          headings so its first one is at that level.
+      header nesting for values:
+        desc: A heading before a variable shifts its headings the same way.
+      headerless content:
+        desc: Content with no heading is put on the heading's line.
+      unknown placeholders:
+        desc: Placeholders that match nothing are left in the text.
+      system object:
+        desc: '`system` is the system manager.'
+      template errors:
+        desc: An invalid template shows a warning and returns the template unrendered,
+          or raises when asked to.
+  tools:
+    desc: Holds every workflow tool's config by name, and the in-app (method)
+      tools agents can call.
+    load():
+      desc: Loads the tools' configs by name and their names by uuid.
+    get_method_tools():
+      desc: Collects the `@llm_tool` methods of every loaded app class, named after
+        their class, in an `Application/<module>` folder, plus the manager tools.
+    get_manager_tools():
+      desc: The tools of each manager are named after it (e.g. `blocks_add`) and
+        need no widget. Generic item tools are left out for managers without a
+        table or with item tools turned off.
+    entry_name():
+      desc: The name shown for an entry of an agent's tool list, a folder's name
+        or a method tool's name.
+    resolve_selection():
+      desc: Expands an agent's tool list into workflow tool uuids and method tools,
+        expanding folders recursively and removing duplicates.
+    method_tool_schema():
+      desc: The JSON schema of a method tool's params, typed from their annotations,
+        with a required `widget` reference unless the tool is a root one.
+    call_method_tool():
+      desc: Runs a method tool on its manager, the main pages or a referenced
+        widget, returning its output and status as JSON.
+      errors:
+        desc: An unknown widget reference, a widget no longer in view, a widget
+          without the tool, or an error raised by the tool returns an error status.
+    get_param_schema():
+      desc: A workflow tool's params as a field schema.
+    compute_tool_async():
+      desc: Runs a workflow tool with params and returns its output, status and
+        uuid as JSON.
+  skills:
+    desc: Each skill belongs to one coding agent, named by its kind (`Claude` or
+      `PROJECT:<id>:Claude`), and lives as `<agent>/skills/<slug>/SKILL.md`.
+    disposable databases:
+      desc: Test and demo databases keep skills in a fresh temp dir, and never
+        mirror them to the agents' skill dirs.
+    slugs:
+      desc: A skill's folder is its lowercased name with spaces and underscores
+        as dashes and other characters removed.
+    write and read:
+      desc: The description and body are written as a SKILL.md with frontmatter
+        and read back from it. A missing file reads as empty, and text without
+        frontmatter is all body.
+    add():
+      desc: Adding a skill also creates its empty SKILL.md.
+    exists():
+      desc: Whether the agent already has a skill of that slug, as a folder or
+        another row.
+    delete():
+      desc: Deleting a skill also deletes its folder.
+    list_files():
+      desc: Lists the agent and slug of every skill folder with a SKILL.md.
+    moved between agents:
+      desc: A skill whose kind changed to another agent takes its folder along,
+        unless the old agent still has a skill of that slug.
+    mirror_root_for():
+      desc: Global skills mirror to the agent's skills dir in the home dir, project
+        skills to the one in the project's folder. App-only skills and agents
+        without a skills dir aren't mirrored.
+    external_roots():
+      desc: The global and project skill dirs of every agent with a skills dir.
+    adopting skills:
+      desc: Skill folders found in an agent's skill dirs that the app doesn't
+        manage yet are copied in and added, except the app's own mirrors.
+  plans:
+    desc: Each plan belongs to one coding agent, named by its kind, and lives as
+      `<slug>.md` in that agent's plans dir.
+    plans_dir():
+      desc: The agent's own plans dir in the home dir, else `app_plans/<agent>`.
+    write and read:
+      desc: Writes and reads a plan's body, ending it with a newline. A missing
+        plan reads as empty and a name without a slug has no file.
+    add():
+      desc: Adding a plan also creates its empty file.
+    exists():
+      desc: Whether the agent already has a plan of that slug, as a file or another
+        row.
+    delete():
+      desc: Deleting a plan also deletes its file.
+    list_files():
+      desc: Lists the agent and slug of every plan file.
+    move_orphans():
+      desc: A plan whose kind changed to another agent takes its file along, unless
+        the old agent still has a plan of that slug.
+  venvs:
+    desc: Holds the virtual environments in the app's `venvs` folder by name.
+    load():
+      desc: Lists the venvs folder, dropping venvs that no longer exist. Does nothing
+        without the folder.
+    add():
+      desc: Creates a venv with `python3 -m venv`, refusing a name that already
+        exists.
+    delete():
+      desc: Deletes a venv's folder. Unknown names are ignored.
+    packages:
+      desc: Lists a venv's installed packages with pip, empty when it has no python
+        or pip, and checks whether one is installed.
+  voices:
+    desc: Holds every cloned voice's config by name, and synthesizes speech with
+      them.
+    load():
+      desc: Loads the voices' configs by name and their names by uuid.
+    set_nested_param():
+      desc: Sets a param by a dotted path, creating nested dicts.
+    get_param_map():
+      desc: Infers which of a model's params take the text, reference audio and
+        reference transcript from its synced input schema, then applies per-model
+        overrides.
+      media upload fallback:
+        desc: Without a known reference audio param, a voice-like media upload
+          param is used.
+      unsupported models:
+        desc: A model without a text param, or without a reference audio or voice
+          id param, raises an error.
+    prepare_model():
+      desc: Builds a runnable model with the text, reference clip, transcript and
+        fixed params of the voice set.
+    find_model_obj():
+      desc: Finds a loaded model by its unversioned name and provider.
+    voice ids:
+      desc: Models that clone in a separate step run the clone model once and save
+        the voice id it returns in the voice's config, reusing it afterwards.
+      errors:
+        desc: A missing reference clip, an unknown clone model or no voice id
+          returned raise an error.
+    generate_async():
+      desc: Synthesizes text with a voice and returns the audio file, raising an
+        error for an unknown voice.
+  gens:
+    desc: Tracks media generations by (project, clip), owning their tasks and poll
+      timers so they survive reselecting a clip.
+    resolve_gen_key():
+      desc: A generation is keyed by its studio file and clip id, or by its media
+        settings widget outside a studio.
+    generate():
+      desc: Runs the widget's model, ignoring a widget without a model or a clip
+        already generating. A file returned straight away is shown in the attached
+        preview.
+      errors:
+        desc: A failing model shows a notification and 'Failed'. No response or
+          an unrecognized one is shown as such.
+    polling:
+      desc: A queued request is polled, showing its queue position and progress,
+        then its media is downloaded and shown.
+      failed:
+        desc: A failed request stops polling, is dropped from the pending list
+          and shows 'Failed'.
+      no media:
+        desc: A completed request without media shows 'No media in response'.
+      unknown provider:
+        desc: A request of an unknown provider stops polling and keeps it pending.
+      poll errors:
+        desc: An error while polling stops it, keeps the request pending and shows
+          the error.
+    attach():
+      desc: Attaching a preview to a clip replays its status and clears its unread
+        state.
+    deliver to clip:
+      desc: Media finished while no preview shows the clip is saved into the
+        clip's config, marking it unread.
+    ensure_polling():
+      desc: Pending requests saved in a clip's config (e.g. before a restart) are
+        polled again, once each.
+  environments:
+    desc: Holds every environment by id, as (name, environment), built by the module
+      of its environment type.
+    load():
+      desc: Builds each environment with its type's module, a safe_integrated
+        one for unknown or unset types, adding its id to its config, and a
+        built-in safe_integrated `default` for when there are none. The
+        previous environments are closed first.
+    get_env_from_name():
+      desc: Finds an environment's id and object by name, or None.
+    Environment.run_code():
+      desc: The plain environment runs Python in the app, unsandboxed, with
+        `system`, `sql` and `json`, returning what it prints. Only that
+        thread's prints are captured, others still reach the console log.
+        Other languages raise an error. No environment type uses it for now.
+  mcp_server:
+    desc: A local MCP server (streamable HTTP, JSON responses) serving app tools
+      to agent CLIs, each session under a secret URL.
+    register():
+      desc: Starts the server on a free local port the first time, and returns a
+        session's URL and token.
+    initialize:
+      desc: Answers `initialize` with the client's protocol version, tools capability
+        and server info, and `ping` with an empty result.
+    tools/list:
+      desc: Lists the session's tools with their input schemas.
+    tools/call:
+      desc: Calls a tool's handler with the arguments and returns its text and
+        error flag. An unknown tool returns an error result.
+    protocol errors:
+      desc: Unknown methods return a JSON-RPC error, notifications are accepted
+        without a reply, GET isn't allowed and unknown tokens aren't found.
+    unregister():
+      desc: Unregistering a session makes its URL not found.
+    take_over():
+      desc: A rebuilt manager keeps serving the old one's server and sessions.
+Providers:
+  desc: Provider modules serving AI models from a service. Their requests are
+    queued and polled, except LiteLLM chat models.
+  litellm:
+    run_model():
+      desc: Runs a chat completion with the model's stored params, keeping only
+        accepted ones. Test databases get a mock response.
+      tools:
+        desc: Tools are passed with automatic tool choice, unless one is a computer
+          use tool.
+      retries:
+        desc: Failed calls are retried up to five times, then the last error is
+          raised.
+      unverified organisation:
+        desc: When the organisation must be verified to stream, it warns and retries
+          without streaming.
+      no network:
+        desc: With no network connection it stops retrying and raises a connection
+          error.
+    get_structured_output():
+      desc: Returns JSON matching a structure built from the model's attributes,
+        optional ones nullable, with names in safe case.
+    get_model_parameters():
+      desc: The stored params of a model accepted by the API, with or without
+        its API params. Non-chat models have none.
+    sync_models():
+      desc: Adds an API per LiteLLM provider and its chat, transcription, embedding
+        and image models, skipping Fal and Replicate.
+      display names:
+        desc: Model names become readable titles, keeping dashes between digits.
+      live models:
+        desc: Live voice models get the voice, delegation and backend model params,
+          chat models the sampling params.
+      errors:
+        desc: An error while syncing is shown in a notification.
+  fal:
+    run_model():
+      desc: Submits a request to the Fal queue with the model's params, media
+        as URLs, and returns it as queued. Raises an error without an API key.
+    get_request_status():
+      desc: Maps Fal's queued (with position), in progress and completed statuses,
+        anything else as unknown.
+    get_request_result():
+      desc: Collects the URLs of the result's images, videos and audio.
+    get_transcription_result():
+      desc: Waits for the request to complete and returns its raw result.
+    upload_file():
+      desc: Uploads a file to the Fal CDN and returns its URL.
+    sync_models():
+      desc: Adds the Fal API and the active models of each category, paging through
+        them, with their input and output schemas. Models without a valid kind
+        or input schema are skipped.
+      chosen models:
+        desc: Given model names, syncs only those, using a default kind for models
+          whose category has none, and skipping ones not found.
+      schema fallback:
+        desc: A model without schema components takes them from its parent endpoint.
+      errors:
+        desc: An error while syncing is shown in a notification.
+    get_model_parameters():
+      desc: Not implemented.
+  replicate:
+    run_model():
+      desc: Creates a prediction with the model's params, by version for versioned
+        model names, media as URLs, and returns it as queued. Raises an error without
+        an API key.
+    get_request_status():
+      desc: Maps starting, processing, succeeded, failed and canceled predictions
+        to queued, in progress, completed and failed.
+    get_request_result():
+      desc: Collects the URLs of a prediction's output, a list, string or file.
+    get_result():
+      desc: Waits for a prediction and downloads its first output in chunks. A
+        failed prediction or one without media raises an error.
+    get_transcription_result():
+      desc: Waits for a prediction and returns its output, raising an error when
+        it fails.
+    upload_file():
+      desc: Uploads a file to Replicate and returns its URL.
+    media_probe_headers():
+      desc: Checking whether a Replicate file URL has expired needs the API key.
+    sync_models():
+      desc: Adds the Replicate API and pages through its models. Warns and stops
+        without an API key.
+      chosen models:
+        desc: Given model names, syncs only those, skipping ones not found.
+      errors:
+        desc: An error while syncing is shown in a notification.
+    model entries:
+      desc: A model's kind is the media type of its example output, text for text
+        output, with its latest version in the model name.
+      skipped models:
+        desc: Models without a version, schema, input or example output are skipped,
+          or given the default kind when one is set, as are mixed outputs.
+      wrapped outputs:
+        desc: Outputs wrapped in single-key dicts are unwrapped first.
+      auto duration:
+        desc: A duration where -1 means auto defaults to auto, without a toggle.
+    resolve_schema():
+      desc: Also resolves `$ref` schemas, and keeps an `allOf` schema's own keys
+        like its default.
+  seedance:
+    run_model():
+      desc: Submits a Seedance video task with the prompt and media as content
+        items in their roles, and the control params at the top level. Raises
+        an error without an API key.
+      real human assets:
+        desc: A verified real human asset ID is sent as an `asset://` reference
+          image.
+      api errors:
+        desc: API errors are raised, with help on verifying real people when the
+          image shows one.
+    media values:
+      desc: Media are sent by URL, else inlined from their local file as a data
+        URI. Plain strings like `asset://` IDs pass through.
+    get_request_status():
+      desc: Maps the task's status, unknown ones as unknown.
+    get_request_result():
+      desc: Returns the task's video URL, if any.
+    upload_file():
+      desc: Inlines a file as a data URI, as there's no upload endpoint.
+    sync_models():
+      desc: Adds the Seedance API and its two video models.
+  sonauto:
+    run_model():
+      desc: Submits a song generation to the model's endpoint with media as URLs.
+        Raises an error for an unknown model, a missing key, an API error or a
+        response without a task.
+      v3 strengths:
+        desc: Only one of prompt strength and style scale can be above 1, so style
+          scale is lowered to 1 when both are.
+      inpaint sections:
+        desc: The inpaint section start and end are sent as one section.
+    get_request_status():
+      desc: Maps Sonauto's statuses, given as a string or object, to queued, in
+        progress, completed and failed.
+    get_request_result():
+      desc: Returns the song's file URLs.
+    sync_models():
+      desc: Adds the Sonauto API and its v3, v2, extend and inpaint audio models.
+    resolve_schema():
+      desc: Takes the first non-null choice.
+  wavespeed:
+    run_model():
+      desc: Submits a request with media as URLs and returns its poll URL as the
+        request id. Raises an error for a missing key or an API error.
+    get_request_status():
+      desc: Polls the request's URL and maps its status.
+    get_request_result():
+      desc: Returns the request's output URLs.
+    upload_file():
+      desc: Uploads a file and returns its download URL.
+    sync_models():
+      desc: Adds the Wavespeed API and its image, video and audio models with their
+        input schemas, skipping unknown types and models without a schema. Warns
+        without the WAVESPEED_API_KEY environment variable.
+      errors:
+        desc: An error while syncing is shown in a notification.
+Environments:
+  desc: Code execution environments.
+  docker:
+    desc: Runs code in a long-running container named after the environment.
+    container options:
+      desc: Port mappings, volumes (read-write by default) and environment variables
+        come from the config, with a working dir and network mode.
+    image:
+      desc: The image is built from a Dockerfile, which must be set, or taken from
+        the local images, else pulled.
+    container lifecycle:
+      desc: Reuses the environment's container, starting it when stopped, else
+        creates one from the image.
+    run_code():
+      desc: Runs code in the container with the language's interpreter, or the
+        language name as a command, returning its output.
+    is_running():
+      desc: Whether the container is running, false when there's none.
+    stop and cleanup:
+      desc: Stops the container, or removes it. Changing the image removes the
+        container so it's recreated.
+  safe_integrated:
+    desc: Runs Python with RestrictedPython in a separate worker process, kept
+      open between runs, with each run in a fresh namespace.
+    run_code():
+      desc: Returns what the code prints. Errors in the code are raised with
+        their type and message. Other languages raise an error.
+    imports:
+      desc: Only the allowed modules can be imported, as copies leaving out the
+        modules they import unless those are allowed too. Builtins like `open`
+        and `_`-prefixed attributes aren't available. Imports the interpreter
+        makes itself, e.g. `time` for `date.today()`, aren't restricted.
+    app methods:
+      desc: The allowed app methods, e.g. `sql.get_scalar`, can be called by
+        their path and run in the app, with JSON arguments and results. Any
+        other path, or one not under `system.`, `sql.` or `workflow.`, is
+        refused by the app. None are allowed by default.
+    workflow:
+      desc: '`workflow.` paths reach the workflow running the Code block.
+        Allowed paths that aren''t methods, e.g. `workflow.params`, are copied
+        to the code as values when the run starts, so changing them doesn''t
+        change the workflow, and the code can''t set attributes on
+        `workflow`. Without a workflow, `workflow.` paths are refused.'
+    timeout:
+      desc: When set, a run over the timeout kills its worker and raises an
+        error. Without one, a run has no time limit.
+    stop:
+      desc: Stopping the workflow kills the worker running a Code block.
+    memory limit:
+      desc: When set, the worker's memory is limited on Linux, so a run that
+        exceeds it raises a MemoryError.
+    workers:
+      desc: Workers are reused between runs, with another started while one is
+        busy. A worker that exits or is killed is replaced on the next run.
+        Reloading the environments closes their idle workers, and a worker
+        exits when the app does.
+    wrap_code():
+      desc: Wraps a Code block's Python like the plain environment, without
+        `os` and `get_os_environ()`. `json` is always available, for the
+        wrapper's output.
+Utils:
+  git:
+    checkpoint_ref():
+      desc: A checkpoint's ref is its name with unsafe characters as underscores,
+        `default` when empty.
+    git():
+      desc: Runs git in a repository, raising its error output when it fails,
+        or an error when no repository is set.
+    resolve_commit():
+      desc: Finds the commit of a checkpoint, else of any commit-ish, or None.
+    diff():
+      desc: Returns the diff between two commits, or a per-file summary when it's
+        too long.
+    save_checkpoint():
+      desc: Points a checkpoint ref at a commit, keeping a reflog that can expire.
+    snapshot():
+      desc: Commits the working tree without touching the branch or index, optionally
+        with untracked files, skipping excluded patterns.
+  jsonrpc:
+    requests:
+      desc: Sends JSON-RPC requests to an agent process over stdio and returns
+        their results, raising its errors.
+    notifications:
+      desc: Sends notifications, and passes the agent's notifications and stderr
+        lines on. Lines that aren't JSON are ignored.
+    agent requests:
+      desc: Answers the agent's requests with the handler's result, a method not
+        found error when it has none, or the error it raises.
+    no header:
+      desc: Without the header, messages leave out the `jsonrpc` version field.
+    process exit:
+      desc: When the agent exits, pending requests fail with a connection error
+        and `exited` completes.
+  media_export:
+    build_audio_clip_infos():
+      desc: Lists the clips with audio for a timeline audio render, in seconds,
+        with the clip's volume times its track's. Disabled, image, missing and
+        silent clips are skipped.
+    render_timeline_audio():
+      desc: Mixes the overlapping clips' audio into a WAV of the region, delayed
+        to their start and at their volume, or silence when none overlap.
+    extract_clip_media():
+      desc: Extracts a part of a clip's audio or video, or copies an image.
+    compute_audio_offset():
+      desc: Finds how far a generated audio is delayed from a reference, 0 when
+        they can't be compared.
+    render_timeline_frame():
+      desc: Composites the visual clips active at a frame onto a black image,
+        with their scale, rotation and position.
+    render_timeline_video():
+      desc: Renders a frame range to a video, with audio when given. A progress
+        callback can cancel it.
+

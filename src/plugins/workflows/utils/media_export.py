@@ -394,6 +394,7 @@ def render_timeline_video(
     sample_rate=48000,
     channels=2,
     progress_callback=None,
+    project_fps=None,
 ):
     """Render composited video frame-by-frame via ffmpeg pipe.
 
@@ -409,6 +410,8 @@ def render_timeline_video(
         Frame after the last frame to render.
     fps : float
         Output frames per second.
+    project_fps : float or None
+        Time base of the timeline and clip offsets. Defaults to output fps.
     width : int
         Output width in pixels.
     height : int
@@ -435,7 +438,11 @@ def render_timeline_video(
         Called as ``progress_callback(current_frame_index, total_frames)``.
         Should return True to continue or False to cancel.
     """
-    total_frames = end_frame - start_frame
+    project_fps = project_fps or fps
+    frame_step = project_fps / fps
+    total_frames = round((end_frame - start_frame) / frame_step)
+    if end_frame > start_frame:
+        total_frames = max(1, total_frames)
 
     # Build ffmpeg command
     cmd = [
@@ -477,7 +484,8 @@ def render_timeline_video(
 
     clip_readers = {}
     try:
-        for i, frame_num in enumerate(range(start_frame, end_frame)):
+        for i in range(total_frames):
+            frame_num = start_frame + i * frame_step
             # Create black canvas
             canvas = np.zeros((height, width, 3), dtype=np.uint8)
 
@@ -489,14 +497,14 @@ def render_timeline_video(
 
             for clip_data in active:
                 frame_img = _decode_clip_frame(
-                    clip_data, frame_num, fps, clip_readers
+                    clip_data, frame_num, project_fps, clip_readers
                 )
                 if frame_img is not None:
                     canvas = _composite_frame(
                         canvas, frame_img, clip_data
                     )
 
-            proc.stdin.write(canvas.tobytes())
+            proc.stdin.write(canvas.data)
 
             if progress_callback:
                 if not progress_callback(i + 1, total_frames):
@@ -553,6 +561,10 @@ def _decode_clip_frame(clip_data, current_frame, fps, clip_readers):
     clip_readers : dict
         Cache of filepath -> VideoFileClip instances.
     """
+    if 'frame_provider' in clip_data:
+        seconds = (current_frame - clip_data['start_frame'] + clip_data['in_frame']) / fps
+        return Image.fromarray(clip_data['frame_provider'](seconds))
+
     filepath = clip_data.get('filepath')
     if not filepath or not os.path.isfile(filepath):
         return None
@@ -603,6 +615,7 @@ def _composite_frame(canvas, frame_img, clip_data):
     pos_y = clip_data.get('pos_y', 0.0)
     rotation = clip_data.get('rotation', 0.0)
 
+    original_w, original_h = frame_img.size
     # Scale
     if scale != 1.0 and scale > 0:
         new_w = max(1, int(frame_img.width * scale))
@@ -617,10 +630,13 @@ def _composite_frame(canvas, frame_img, clip_data):
             -rotation, resample=Image.Resampling.BICUBIC, expand=True
         )
 
-    # Paste position (top-left anchored at pos_x, pos_y, matching preview)
-    paste_x = int(pos_x)
-    paste_y = int(pos_y)
+    # Camera transforms use the full project frame as their original bounds.
+    if clip_data.get('media_type') == '3d_camera':
+        pos_x += (original_w - frame_img.width) / 2
+        pos_y += (original_h - frame_img.height) / 2
+    paste_x, paste_y = int(pos_x), int(pos_y)
 
     canvas_img = Image.fromarray(canvas)
-    canvas_img.paste(frame_img, (paste_x, paste_y))
+    mask = frame_img if frame_img.mode == 'RGBA' else None
+    canvas_img.paste(frame_img, (paste_x, paste_y), mask)
     return np.array(canvas_img)

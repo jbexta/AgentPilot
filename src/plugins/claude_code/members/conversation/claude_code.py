@@ -4,25 +4,27 @@ import os
 import sys
 import time
 import uuid
-import warnings
 from collections import defaultdict
 from pathlib import Path
 
 from gui import system
-from plugins.workflows.utils.acp import AcpAgent, RUN_TAG_VAR, kill_tagged
-from plugins.workflows.utils.runs import get_run_manager
+from plugins.projects.utils import worktrees
+from plugins.workflows.members.base import AcpAgent, RUN_TAG_VAR, kill_tagged
+from utils import module_mirror
 from utils.helpers import set_module_type
 from claude_agent_sdk import (
     ClaudeAgentOptions, ClaudeSDKClient, AssistantMessage, TextBlock,
     HookMatcher, ThinkingBlock, ToolUseBlock, ToolResultBlock,
     ServerToolUseBlock, ServerToolResultBlock, UserMessage, ResultMessage,
-    ConversationResetMessage,
+    ConversationResetMessage, SystemMessage,
     PermissionResultAllow, PermissionResultDeny,
     create_sdk_mcp_server, tool,
 )
+from claude_agent_sdk._internal.sessions import _read_session_file
+from plugins.claude_code.utils import api_requests, usage
 
 
-def format_tool_result_content(content, is_error=False):
+def format_tool_result_content(content, is_error=False, whole=False):
     """Format a tool-result block's content into a short display string.
 
     Accepts either a raw content payload (string or list of dict blocks,
@@ -36,7 +38,7 @@ def format_tool_result_content(content, is_error=False):
             s.get('text', '') if isinstance(s, dict) else str(s)
             for s in content
         )
-    body = str(content or '').strip()[:500]
+    body = str(content or '').strip()[:None if whole else 500]
     prefix = 'Error: ' if is_error else 'Result: '
     return (prefix + body) if body else prefix.rstrip(': ')
 
@@ -49,8 +51,9 @@ TOOL_KINDS = {
 }
 
 
-def agent_tool_json(tool_id, name, tool_input):
-    """A Claude tool use as an ``agent_tool`` message payload."""
+def agent_tool_json(tool_id, name, tool_input, old_text=''):
+    """A Claude tool use as an ``agent_tool`` message payload.
+    ``old_text`` is the file's contents before a ``Write``."""
     tool_input = tool_input or {}
     path = tool_input.get('file_path') or tool_input.get('notebook_path')
     payload = {
@@ -69,7 +72,7 @@ def agent_tool_json(tool_id, name, tool_input):
     elif name == 'Write':
         payload['diff'] = {
             'path': path,
-            'old_text': '',
+            'old_text': old_text,
             'new_text': tool_input.get('content') or '',
         }
     return json.dumps(payload)
@@ -106,9 +109,14 @@ def force_subscription_settings():
 CONFIRM_HOOK_TIMEOUT = 7 * 24 * 3600  # the user may approve much later
 
 
+def print_stderr(line):
+    print(f"[claude-code stderr] {line}", file=sys.stderr, flush=True)
+
+
 @set_module_type(module_type='Members', settings='claude_code_settings')
 class ClaudeCode(AcpAgent):
     agent_name = 'Claude'
+    install_hint = 'Install it with `curl -fsSL https://claude.ai/install.sh | bash`, then run `claude`.'
     self_paced = True
     context_files = ('CLAUDE.md',)
     context_dirs = ('.claude',)
@@ -127,6 +135,21 @@ class ClaudeCode(AcpAgent):
             'websearch': False,
         },
     }
+    _client = None  # the SDK client while a turn is running
+    pending = ()  # queued messages the CLI hasn't taken up yet
+    get_usage = staticmethod(usage.get_usage)
+    read_tokens = staticmethod(usage.read_tokens)
+    message_context = staticmethod(api_requests.message_context)
+
+    async def queue_message(self, text):
+        """Send a message into the running turn. The CLI takes it up at the
+        next tool call, or after the turn. False when no turn is running."""
+        if self._client is None:
+            return False
+        self.pending.append(text)
+        system.manager.runs.signals.item_updated.emit(self.workflow.context_id)
+        await self._client.query(text)
+        return True
 
     def _build_allowed_tools(self):
         """Build the list of built-in Claude Code tools from the toggle settings.
@@ -143,15 +166,14 @@ class ClaudeCode(AcpAgent):
             'grep': 'Grep',
             'webfetch': 'WebFetch',
             'websearch': 'WebSearch',
+            'agent': 'Agent',
         }
 
         default_enabled = ('bash', 'read', 'write', 'edit', 'glob', 'grep')
-        allowed = [
+        return [
             name for key, name in tool_mapping.items()
             if self.config.get(f'builtin_tools.{key}', key in default_enabled)
         ]
-
-        return allowed if allowed else ['Bash']
 
     def _ui_mcp_server(self):
         """An in-process MCP server serving the selected app and workflow tools,
@@ -181,36 +203,89 @@ class ClaudeCode(AcpAgent):
         """PreToolUse hook awaiting the user's approval of a confirm tool.
         Hooks run in every permission mode, unlike `_can_use_tool`."""
         label = input_dict.get('tool_name', '').removeprefix('mcp__ui__')
-        approval = get_run_manager().request_confirm(self.workflow.context_id, tool_use_id, label=label)
-        if approval is None:
-            decision, reason = 'deny', 'This tool requires user approval, which is unavailable in this run'
-        elif await approval:
-            decision, reason = 'allow', 'Approved by the user'
-        else:
-            decision, reason = 'deny', 'User rejected tool use'
+        approved, reason = await system.manager.runs.confirm(self.workflow.context_id, tool_use_id, label=label)
         return {
             'hookSpecificOutput': {
                 'hookEventName': 'PreToolUse',
-                'permissionDecision': decision,
+                'permissionDecision': 'allow' if approved else 'deny',
+                'permissionDecisionReason': reason,
+            }
+        }
+
+    async def _worktree_hook(self, input_dict, tool_use_id, context):
+        """PreToolUse hook refusing edits and commands in the main checkout
+        of a chat isolated in a worktree."""
+        reason = worktrees.refusal(
+            worktrees.get(self.workflow.context_id),
+            input_dict.get('tool_name', ''),
+            input_dict.get('tool_input', {}),
+            input_dict.get('cwd'),
+        )
+        if reason is None:
+            return {}
+        return {
+            'hookSpecificOutput': {
+                'hookEventName': 'PreToolUse',
+                'permissionDecision': 'deny',
                 'permissionDecisionReason': reason,
             }
         }
 
     async def _model_end_hook(self, input_dict, tool_use_id, context):
-        """PreToolUse hook marking the end of the model's step."""
-        if self._model_end is None:
-            self._model_end = time.monotonic()
+        """PreToolUse hook marking the end of the agent's model step."""
+        self._model_end.setdefault(input_dict.get('agent_id'), time.monotonic())
         return {}
 
     async def _speed_hook(self, input_dict, tool_use_id, context):
-        """PostToolUse hook pausing for the task's `Speed`, in proportion
-        to the model's last step."""
-        if self._model_end is not None:
-            model_time = self._model_end - self._step_start
-            self._model_end = None
-            await asyncio.sleep(model_time * self._slowdown)
-        self._step_start = time.monotonic()
+        """PostToolUse hook pausing for the workflow's `Speed`, in proportion
+        to the agent's last model step."""
+        agent_id = input_dict.get('agent_id')
+        model_end = self._model_end.pop(agent_id, None)
+        if model_end is not None:
+            model_time = model_end - self._step_start.get(agent_id, model_end)
+            await self.workflow.pace(model_time, self.speed)
+        self._step_start[agent_id] = time.monotonic()
         return {}
+
+    def _update_tool_use(self, tool_use_id, update):
+        """Apply `update` to a saved tool use's payload, with what only
+        arrives with the tool's result, and redraw its bubble."""
+        for msg in reversed(self.workflow.message_history.messages):
+            if msg.role == 'agent_tool' and tool_use_id in msg.content:
+                payload = json.loads(msg.content)
+                update(payload)
+                content = json.dumps(payload)
+                self.workflow.update_message(msg.id, content)
+                break
+        else:
+            return
+        chat = self.workflow.chat_widget
+        if chat:
+            for container in chat.message_collection.chat_bubbles:
+                if getattr(container.bubble, 'tool_use_id', None) == tool_use_id:
+                    container.bubble.setMarkdownText(content)
+
+    def _resume_options(self):
+        """The options resuming the session on the current branch, and the
+        prompt uuid of the first session turn the branch drops. A branch
+        leaving the session before its end forks it there."""
+        if not self.restore_session_id():
+            return {}, None
+        options = {'resume': self._session_id}
+        # A turn killed mid-stream can leave uuids the CLI never wrote
+        transcript = _read_session_file(self._session_id, None) or ''
+        anchor = next((
+            m for m in reversed(self.workflow.message_history.messages)
+            if m.role in ('assistant', 'agent_tool_result') and m.log
+            and m.log.get('session_id') == self._session_id
+            and f'"uuid":"{m.log.get("uuid")}"' in transcript
+        ), None)
+        later = anchor and self.next_in_session(anchor)
+        if not later:
+            return options, None
+        options |= {'resume_session_at': anchor.log['uuid'], 'fork_session': True}
+        dropped = later.get('prompt_uuid')
+        return options, dropped if dropped != anchor.log.get('prompt_uuid') else None
 
     def _build_hooks(self):
         """Build SDK hooks dict from config.
@@ -228,19 +303,18 @@ class ClaudeCode(AcpAgent):
         def _make_callback(name):
             async def _hook_callback(input_dict, tool_use_id, ctx):
                 from gui import system
-                from plugins.workflows.utils.workflows import receive_workflow
+                from plugins.workflows.utils.workflows import compute_workflow_async
                 lookup_name = name.replace('-', '_').replace(' ', '_')
                 for mgr in (system.manager.blocks,
                              system.manager.tools,
                              system.manager.agents):
                     if lookup_name in mgr:
                         config = mgr[lookup_name]
-                        async for _ in receive_workflow(
+                        await compute_workflow_async(
                             config,
                             params={**input_dict, 'context_id': self.workflow.context_id},
                             main=system.manager._main_gui,
-                        ):
-                            pass
+                        )
                         return {}
                 return {}
             return _hook_callback
@@ -302,14 +376,10 @@ class ClaudeCode(AcpAgent):
         prompt = '\n'.join(filter(None, (
             context.title, context.decision_reason, context.blocked_path,
         )))
-        approval = get_run_manager().request_confirm(
+        approved, reason = await system.manager.runs.confirm(
             self.workflow.context_id, context.tool_use_id, label=prompt or tool_name,
         )
-        if approval is None:
-            return PermissionResultDeny(message='This tool requires user approval, which is unavailable in this run')
-        if await approval:
-            return PermissionResultAllow()
-        return PermissionResultDeny(message="User rejected tool use")
+        return PermissionResultAllow() if approved else PermissionResultDeny(message=reason)
 
     def _skills_options(self, working_dir):
         """Serve the app's Claude skills to this session from their one
@@ -349,9 +419,199 @@ class ClaudeCode(AcpAgent):
             **({'disallowed_tools': disallowed} if disallowed else {}),
         }
 
+    def _stream_hooks(self, confirm_names):
+        """The configured hooks plus the app's own: tool confirmation,
+        worktree isolation, module mirroring and pacing."""
+        hooks = defaultdict(list, self._build_hooks() or {})
+        if confirm_names:
+            hooks['PreToolUse'].append(HookMatcher(
+                matcher='|'.join(sorted(confirm_names)),
+                hooks=[self._confirm_hook],
+                timeout=CONFIRM_HOOK_TIMEOUT,
+            ))
+        if worktrees.get(self.workflow.context_id):
+            hooks['PreToolUse'].append(HookMatcher(
+                matcher='Edit|Write|MultiEdit|NotebookEdit|Bash',
+                hooks=[self._worktree_hook],
+            ))
+        if module_mirror.is_active():
+            matcher = module_mirror.TOOL_MATCHER
+            hooks['PreToolUse'].append(HookMatcher(
+                matcher=matcher, hooks=[module_mirror.before_tool_hook]))
+            for event in ('PostToolUse', 'PostToolUseFailure'):
+                hooks[event].append(HookMatcher(
+                    matcher=matcher, hooks=[module_mirror.after_tool_hook]))
+        hooks['PreToolUse'].append(HookMatcher(hooks=[self._model_end_hook]))
+        hooks['PostToolUse'].append(HookMatcher(
+            hooks=[self._speed_hook],
+            timeout=CONFIRM_HOOK_TIMEOUT,
+        ))
+        return dict(hooks)
+
+    def _cli_env(self, run_tag):
+        """The CLI's extra args and environment. It echoes queued messages
+        as it takes them up, and reports when it's idle, so the turn ends
+        only once they're all answered."""
+        extra_args = {'replay-user-messages': None}
+        cc_env = {RUN_TAG_VAR: run_tag, 'CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS': '1'}
+        if not self.config.get('chat.force_subscription', True):
+            return extra_args, cc_env
+        cc_settings = force_subscription_settings()
+        if cc_settings:
+            extra_args["settings"] = cc_settings
+        # Shadow the API-key vars for the spawned CLI only. AgentPilot
+        # still needs them in its own environment for LiteLLM; the CLI
+        # must not see them or it bills the key instead of the plan.
+        cc_env |= {
+            "ANTHROPIC_API_KEY": "",
+            "ANTHROPIC_AUTH_TOKEN": "",
+            "ANTHROPIC_BASE_URL": "",
+        }
+        return extra_args, cc_env
+
+    async def _rewind_files(self, dropped, working_dir, cc_env, extra_args):
+        """Rewind files to before the dropped turn, in the session that
+        made their checkpoints. Returns an error message on failure."""
+        rewind_options = ClaudeAgentOptions(
+            cwd=working_dir, env=cc_env, extra_args=extra_args,
+            resume=self._session_id, enable_file_checkpointing=True,
+        )
+        try:
+            async with ClaudeSDKClient(options=rewind_options) as client:
+                await client.query('')
+                async for _ in client.receive_messages():
+                    await client.rewind_files(dropped)
+                    break
+        except Exception as e:
+            return f'Files not rewound: {e}'
+        return None
+
+    def _client_options(self, system_msg, working_dir, cc_env, extra_args, resume):
+        if self.config.get('chat.sys_msg_mode', 'APPEND') == 'APPEND':
+            system_msg = {
+                'type': 'preset',
+                'preset': 'claude_code',
+                'append': system_msg,
+            }
+        ui_server = self._ui_mcp_server()
+        model = self.config.get('chat.claude_model', '')
+        return ClaudeAgentOptions(
+            system_prompt=system_msg,
+            **({"model": model} if model else {}),
+            max_turns=self.config.get('chat.max_turns', None),
+            max_buffer_size=32 * 1024 * 1024,
+            effort=self.config.get('chat.effort', None),
+            thinking={"type": "adaptive", "display": "summarized"},
+            max_budget_usd=self.config.get('chat.max_budget', None),
+            verbatim_prompts=self.config.get('chat.verbatim_prompts', False),
+            strict_mcp_config=self.config.get('chat.strict_mcp', False),
+            tools=self._build_allowed_tools(),
+            can_use_tool=self._can_use_tool,
+            permission_mode=self.config.get('chat.permission_mode', 'default'),
+            extra_args=extra_args,
+            env=cc_env,
+            stderr=print_stderr,
+            cwd=working_dir,
+            hooks=self._stream_hooks(ui_server[2] if ui_server else ()),
+            enable_file_checkpointing=self.config.get('chat.file_rewind', False),
+            **resume,
+            **({"mcp_servers": {'ui': ui_server[0]}, "allowed_tools": ui_server[1]} if ui_server else {}),
+            **self._skills_options(working_dir),
+        )
+
+    def _assistant_chunks(self, msg, app_tool_ids):
+        subagent = msg.parent_tool_use_id is not None
+        if msg.session_id and not subagent:
+            self._session_id = msg.session_id
+        for block in msg.content:
+            if isinstance(block, TextBlock):
+                # A subagent's text would split the step group,
+                # and its report is in the Agent tool's result
+                if not subagent:
+                    yield 'assistant', block.text
+            elif isinstance(block, ThinkingBlock):
+                if block.thinking.strip():
+                    yield 'thinking', block.thinking
+            elif isinstance(block, (ToolUseBlock, ServerToolUseBlock)):
+                if block.name.startswith('mcp__ui__'):
+                    app_tool_ids.add(block.id)
+                yield 'agent_tool', agent_tool_json(
+                    block.id, block.name, block.input)
+            elif isinstance(block, ServerToolResultBlock):
+                yield 'agent_tool_result', format_tool_result_content(block)
+
+    def _tool_result_chunks(self, msg, app_tool_ids):
+        tool_result = msg.tool_use_result
+        for block in msg.content:
+            if not isinstance(block, ToolResultBlock):
+                continue
+            if isinstance(tool_result, dict) and tool_result.get('type') == 'update':
+                self._update_tool_use(block.tool_use_id, lambda p: p['diff'].update(old_text=tool_result['originalFile']))
+            if block.is_error:
+                self._update_tool_use(block.tool_use_id, lambda p: p.update(failed=True))
+            yield 'agent_tool_result', format_tool_result_content(
+                block, whole=block.tool_use_id in app_tool_ids)
+
+    def _message_chunks(self, msg, app_tool_ids):
+        """The (role, content) chunks of a message from the CLI."""
+        if isinstance(msg, AssistantMessage):
+            yield from self._assistant_chunks(msg, app_tool_ids)
+        elif isinstance(msg, UserMessage) and isinstance(msg.content, list):
+            yield from self._tool_result_chunks(msg, app_tool_ids)
+        elif isinstance(msg, ConversationResetMessage):
+            self._session_id = None
+        elif isinstance(msg, ResultMessage) and (
+            msg.is_error or msg.terminal_reason not in (None, 'completed')
+        ):
+            reason = msg.terminal_reason or msg.subtype
+            details = '\n'.join(msg.errors or [])
+            yield 'system', f'Stopped: {reason}\n{details}'.strip()
+
+    def _take_echo(self, msg, prompt):
+        """The queued message a main-session user message echoes, or None.
+        Notes the prompt's uuid when it echoes the prompt."""
+        blocks = msg.content if isinstance(msg.content, list) else [TextBlock(text=msg.content)]
+        text = ''.join(b.text for b in blocks if isinstance(b, TextBlock))
+        if text == prompt and self._prompt_uuid is None:
+            self._prompt_uuid = msg.uuid
+        elif text and self.pending:
+            return self.pending.pop(0)
+        return None
+
+    async def _receive(self, client, prompt):
+        """Send the prompt and yield the turn's chunks until the CLI is
+        idle with every queued message answered, or the user stops it."""
+        state = None  # the CLI's session state, None if it doesn't report it
+        result = False
+        app_tool_ids = set()
+        # by agent_id, None for the main agent
+        self._model_end, self._step_start = {}, {None: time.monotonic()}
+        await client.query(prompt)
+        self._client = client
+        await self.take_held_messages()
+        async for msg in client.receive_messages():
+            if self.workflow and self.workflow.stop_requested:
+                break
+            self._parent_tool_use_id = getattr(msg, 'parent_tool_use_id', None)
+            # A subagent's entries aren't in the main session
+            self._uuid = None if self._parent_tool_use_id else getattr(msg, 'uuid', None)
+            for chunk in self._message_chunks(msg, app_tool_ids):
+                yield chunk
+            if isinstance(msg, ResultMessage):
+                result = True
+            elif isinstance(msg, SystemMessage) and msg.subtype == 'session_state_changed':
+                state = msg.data.get('state')
+            elif isinstance(msg, UserMessage) and msg.parent_tool_use_id is None:
+                echoed = self._take_echo(msg, prompt)
+                if echoed is not None:
+                    yield 'user', echoed
+                    system.manager.runs.signals.item_updated.emit(self.workflow.context_id)
+                    result = False
+            if result and not self.pending and state in (None, 'idle'):
+                break
+
     async def stream(self, *args, **kwargs):
         system_msg = await self.system_message()
-        max_turns = self.config.get('chat.max_turns', None)
         messages = await self.get_messages()
         if len(messages) == 0:
             raise NotImplementedError()
@@ -359,118 +619,36 @@ class ClaudeCode(AcpAgent):
         if prompt is None:
             raise NotImplementedError()
 
-        allowed_tools = self._build_allowed_tools()
-        ui_server = self._ui_mcp_server()
         working_dir = await self.format_config_value('working_dir', '{{ cwd }}') or self.default_working_dir()
-        hooks = self._build_hooks() or {}
-        if ui_server and ui_server[2]:
-            hooks.setdefault('PreToolUse', []).append(HookMatcher(
-                matcher='|'.join(sorted(ui_server[2])),
-                hooks=[self._confirm_hook],
-                timeout=CONFIRM_HOOK_TIMEOUT,
-            ))
-        self._slowdown = 1 / system.manager.tasks.speed(self.workflow.context_id) - 1
-        if self._slowdown > 0:
-            self._model_end = None
-            hooks.setdefault('PreToolUse', []).append(HookMatcher(hooks=[self._model_end_hook]))
-            hooks.setdefault('PostToolUse', []).append(HookMatcher(
-                hooks=[self._speed_hook],
-                timeout=CONFIRM_HOOK_TIMEOUT,
-            ))
-        permission_mode = self.config.get('chat.permission_mode', 'default')
-        self.restore_session_id()
-
-        def _stderr_cb(line):
-            print(f"[claude-code stderr] {line}", file=sys.stderr, flush=True)
-
-        extra_args = {}
+        resume, dropped = self._resume_options()
+        self._uuid = self._prompt_uuid = None
         run_tag = f'{os.getpid()}:{uuid.uuid4().hex}'
-        cc_env = {RUN_TAG_VAR: run_tag}
-        if self.config.get('chat.force_subscription', False):
-            cc_settings = force_subscription_settings()
-            if cc_settings:
-                extra_args["settings"] = cc_settings
-            # Shadow the API-key vars for the spawned CLI only. AgentPilot
-            # still needs them in its own environment for LiteLLM; the CLI
-            # must not see them or it bills the key instead of the plan.
-            cc_env |= {
-                "ANTHROPIC_API_KEY": "",
-                "ANTHROPIC_AUTH_TOKEN": "",
-                "ANTHROPIC_BASE_URL": "",
-            }
+        extra_args, cc_env = self._cli_env(run_tag)
 
-        if self.config.get('chat.sys_msg_mode', 'APPEND') == 'APPEND':
-            system_msg = {
-                'type': 'preset',
-                'preset': 'claude_code',
-                'append': system_msg,
-            }
+        if dropped and self.config.get('chat.file_rewind', False):
+            error = await self._rewind_files(dropped, working_dir, cc_env, extra_args)
+            if error:
+                yield 'system', error
 
-        model = self.config.get('chat.claude_model', '')
-        options = ClaudeAgentOptions(
-            system_prompt=system_msg,
-            **({"model": model} if model else {}),
-            max_turns=max_turns,
-            max_buffer_size=32 * 1024 * 1024,
-            effort=self.config.get('chat.effort', None),
-            thinking={"type": "adaptive", "display": "summarized"},
-            max_budget_usd=self.config.get('chat.max_budget', None),
-            verbatim_prompts=self.config.get('chat.verbatim_prompts', False),
-            strict_mcp_config=self.config.get('chat.strict_mcp', False),
-            tools=allowed_tools,
-            can_use_tool=self._can_use_tool,
-            permission_mode=permission_mode,
-            extra_args=extra_args,
-            env=cc_env,
-            stderr=_stderr_cb,
-            cwd=working_dir,
-            **({"hooks": hooks} if hooks else {}),
-            **({"resume": self._session_id} if self._session_id else {}),
-            **({"mcp_servers": {'ui': ui_server[0]}, "allowed_tools": ui_server[1]} if ui_server else {}),
-            **self._skills_options(working_dir),
-        )
+        options = self._client_options(system_msg, working_dir, cc_env, extra_args, resume)
         async with ClaudeSDKClient(options=options) as client:
             # Background watcher: when the user clicks the stop button
             # ``workflow.stop_requested`` flips to True. The SDK may be
-            # blocked on a subprocess read, so the ``async for`` below
-            # won't see the flag on its own. Calling ``client.interrupt``
-            # sends a control-request to the CLI which unblocks the
-            # current turn; the loop then observes the flag and breaks.
+            # blocked on a subprocess read, so the ``async for`` in
+            # ``_receive`` won't see the flag on its own. Calling
+            # ``client.interrupt`` sends a control-request to the CLI which
+            # unblocks the current turn; the loop then observes the flag
+            # and breaks.
             stop_task = asyncio.create_task(self._watch_stop(client.interrupt, client.disconnect))
+            self.pending = []
             try:
-                self._step_start = time.monotonic()
-                await client.query(prompt)
-                async for msg in client.receive_response():
-                    if self.workflow and self.workflow.stop_requested:
-                        break
-                    if isinstance(msg, AssistantMessage):
-                        if msg.session_id and not self._session_id:
-                            self._session_id = msg.session_id
-                        for block in msg.content:
-                            if isinstance(block, TextBlock):
-                                yield 'assistant', block.text
-                            elif isinstance(block, ThinkingBlock):
-                                if block.thinking.strip():
-                                    yield 'thinking', block.thinking
-                            elif isinstance(block, (ToolUseBlock, ServerToolUseBlock)):
-                                yield 'agent_tool', agent_tool_json(
-                                    block.id, block.name, block.input)
-                            elif isinstance(block, ServerToolResultBlock):
-                                yield 'agent_tool_result', format_tool_result_content(block)
-                    elif isinstance(msg, UserMessage) and isinstance(msg.content, list):
-                        for block in msg.content:
-                            if isinstance(block, ToolResultBlock):
-                                yield 'agent_tool_result', format_tool_result_content(block)
-                    elif isinstance(msg, ConversationResetMessage):
-                        self._session_id = None
-                    elif isinstance(msg, ResultMessage) and (
-                        msg.is_error
-                        or msg.terminal_reason not in (None, 'completed')
-                    ):
-                        reason = msg.terminal_reason or msg.subtype
-                        details = '\n'.join(msg.errors or [])
-                        yield 'system', f'Stopped: {reason}\n{details}'.strip()
+                async for chunk in self._receive(client, prompt):
+                    yield chunk
             finally:
+                self._client = None
+                for text in self.pending:  # never taken up, so hold it for the next turn
+                    system.manager.runs.hold_message(self.workflow.context_id, text)
+                self.pending = []
                 stop_task.cancel()
                 if self.workflow and self.workflow.stop_requested:
                     await client.disconnect()

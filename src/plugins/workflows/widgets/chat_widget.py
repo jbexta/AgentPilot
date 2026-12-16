@@ -2,9 +2,10 @@ import json
 import os
 
 from PySide6.QtWidgets import *
-from PySide6.QtCore import QFileInfo, QSize, Signal
+from PySide6.QtCore import QEvent, QFileInfo, QSize, QTimer, Signal
 from PySide6.QtGui import QFont, QTextCursor, Qt, QIcon, QPixmap
 import qasync
+import shiboken6
 from typing_extensions import override
 
 from gui import system
@@ -13,20 +14,20 @@ from utils.helpers import display_message, block_signals, \
     convert_model_json_to_obj, params_to_schema, \
     convert_to_safe_case
 from plugins.workflows.utils.workflows import merge_config_into_workflow_config, save_linked_config, \
-    clear_context_messages, get_bubble_display_state, is_instant_runnable
+    clear_context_messages, get_bubble_display_state, is_instant_runnable, resolve_members
 from utils.media import IMAGE_EXTS
 from utils import sql
 
+from plugins.workflows.members import UNLIMITED
 from plugins.workflows.members.workflow import Workflow
-from plugins.workflows.utils.runs import get_run_manager
 from gui.gui_utils.helpers import colorize_pixmap, find_main, save_table_config, find_ancestor_tree_widget, \
-    bake_table_item, get_member_settings_class, set_style_property
+    get_member_settings_class, set_style_property
 from gui.gui_utils.icon_button import IconButton
 from gui.gui_utils.layouts import CHBoxLayout, CVBoxLayout
 from gui.gui_utils.toggle_icon_button import ToggleIconButton
 
 from gui.widgets.config_fields import ConfigFields
-from plugins.workflows.widgets.workflow_settings import WorkflowSettings
+from plugins.workflows.widgets.workflow_settings import WorkflowSettings, add_live_speed_label
 from plugins.workflows.widgets.message_collection import MessageCollection
 
 
@@ -53,6 +54,13 @@ class ChattableWorkflowWidget(ConfigWidget):
         chat_panel_layout.addStretch()
         self.attachment_bar = self.AttachmentBar(self)
         self.input_widget = self.ChatInputWidget(self)
+        self.draft_key = f'ui.message_draft.{type(self).__qualname__}'
+        message_text = self.input_widget.message_text
+        message_text.setPlainText(system.manager.config.get(self.draft_key, ''))
+        message_text.moveCursor(QTextCursor.End)
+        self.draft_timer = QTimer(self, singleShot=True, interval=1000)
+        self.draft_timer.timeout.connect(self.save_draft)
+        message_text.textChanged.connect(self.draft_timer.start)
 
         workflow_editable = kwargs.get('workflow_editable', True)
         collapsible = kwargs.get('collapsible', False)
@@ -71,6 +79,7 @@ class ChattableWorkflowWidget(ConfigWidget):
                 workflow_editable=workflow_editable,
                 collapsible=collapsible,
             )
+        self.workflow_settings.header_widget.installEventFilter(self.member_bar)
 
         if not self.show_workflow:
             self.layout.addWidget(self.chat_panel, 1)
@@ -91,12 +100,25 @@ class ChattableWorkflowWidget(ConfigWidget):
         self.layout.addWidget(self.attachment_bar)
         self.layout.addSpacing(3)
         self.layout.addWidget(self.input_widget)
-        get_run_manager().changed.connect(self.refresh_run_state)
+        self.live_speed_timer = QTimer(self, interval=1000, timeout=self.refresh_live_speed)
+        system.manager.runs.signals.changed.connect(self.refresh_run_state)
 
     def refresh_run_state(self):
         if self.workflow is not None:
-            self.input_widget.send_button.update_icon(get_run_manager().is_running(self.workflow.context_id))
-    
+            self.input_widget.send_button.update_icon(system.manager.runs.is_running(self.workflow.context_id))
+
+    def refresh_live_speed(self):
+        def slowest(workflow):
+            return min([UNLIMITED] + [slowest(m) if hasattr(m, 'members') else m.speed()
+                                      for m in workflow.members.values()])
+
+        run = system.manager.runs.runs.get(self.workflow.context_id)
+        speed = run and slowest(run.workflow)
+        text = '' if speed is None else 'Max' if speed >= UNLIMITED else f'{speed:.2g}'
+        for fields in (self.member_bar, self.workflow_settings.workflow_options):
+            if hasattr(fields, 'live_speed_lbl'):
+                fields.live_speed_lbl.setText(text)
+
     def get_config(self):
         return self.workflow_settings.get_config()
 
@@ -122,25 +144,20 @@ class ChattableWorkflowWidget(ConfigWidget):
         self.member_bar.load()
         self.message_collection.load()
         self.bubble_state = get_bubble_display_state(
-            self.workflow_settings.get_config())
+            resolve_members(self.workflow_settings.get_config()))
         self.input_widget.load()
 
-        get_run_manager().attach(self)
+        system.manager.runs.attach(self)
+        self.live_speed_timer.start()
 
         self.resize_for_context()
 
+    def save_draft(self):
+        system.manager.config[self.draft_key] = \
+            self.input_widget.message_text.toPlainText()
+
     def update_config(self):
         self.save_config()
-
-    @staticmethod
-    def rebake_linked_entity(linked_id):
-        """Baked entities are restored from their YAML at startup, so keep it current."""
-        if not system.manager.config.get('system.auto_bake', False):
-            return
-        table, entity_uuid = linked_id.split('.', 1)
-        row = sql.get_results(f"SELECT id, baked FROM `{table}` WHERE uuid = ?", (entity_uuid,), return_type='tuple')
-        if row and row[1] == 1:
-            bake_table_item(table, row[0])
 
     def save_config(self):
         if not self.workflow_settings:
@@ -154,7 +171,6 @@ class ChattableWorkflowWidget(ConfigWidget):
         linked_id = self.workflow_settings.linked_id
         if linked_id:
             save_linked_config(linked_id, config)
-            self.rebake_linked_entity(linked_id)
 
         if self.workflow.context_id is not None:
             save_table_config(
@@ -168,12 +184,15 @@ class ChattableWorkflowWidget(ConfigWidget):
         # if saves:
         #     undo_history.record(SaveChatEntityAction(saves=saves))
         self.workflow.load_config(config)
+        run = system.manager.runs.runs.get(self.workflow.context_id)
+        if run:
+            run.workflow.config['options'] = config.get('options', {})
         self.workflow_settings.load_config(config)
         self.workflow.load()
         # self.workflow_settings.load()
         self.member_bar.load()
         self.input_widget.load()
-        bubble_state = get_bubble_display_state(config)
+        bubble_state = get_bubble_display_state(resolve_members(config))
         if bubble_state != self.bubble_state:
             self.bubble_state = bubble_state
             scroll_bar = self.message_collection.scroll_area.verticalScrollBar()
@@ -186,7 +205,7 @@ class ChattableWorkflowWidget(ConfigWidget):
 
     @qasync.asyncSlot()
     async def instant_run(self):
-        if get_run_manager().is_running(self.workflow.context_id):
+        if system.manager.runs.is_running(self.workflow.context_id):
             return
         if self.workflow.context_id is not None:
             clear_context_messages(self.workflow.context_id)
@@ -203,12 +222,31 @@ class ChattableWorkflowWidget(ConfigWidget):
             self.message_collection.setUpdatesEnabled(True)
 
     @qasync.asyncSlot()
+    async def on_queue_message(self):
+        """Send the input into the running turn, through a member that takes
+        queued messages, else hold it for the next agent member."""
+        runs = system.manager.runs
+        context_id = self.workflow.context_id
+        text = self.input_widget.message_text.toPlainText()
+        if await runs.queue_message(context_id, text) or runs.hold_message(context_id, text):
+            self.input_widget.message_text.clear()
+
+    def edit_queued(self, index):
+        """Move a held message into the input, and the input's text, if
+        any, into its place in the queue."""
+        message_text = self.input_widget.message_text
+        text = system.manager.runs.swap_held(self.workflow.context_id, index, message_text.toPlainText())
+        message_text.setPlainText(text)
+        message_text.moveCursor(QTextCursor.End)
+        message_text.setFocus()
+
+    @qasync.asyncSlot()
     async def on_send_message(self, restore_scroll_pos=None):
         if restore_scroll_pos:
             self.restore_scroll_pos = restore_scroll_pos
             print('restore_scroll_pos: ', restore_scroll_pos)
 
-        runs = get_run_manager()
+        runs = system.manager.runs
         if runs.is_running(self.workflow.context_id):
             runs.stop(self.workflow.context_id)
         else:
@@ -302,51 +340,48 @@ class ChattableWorkflowWidget(ConfigWidget):
         was_hidden = self.message_collection.isHidden()
         self.message_collection.setVisible(has_bubbles)
         self.chat_panel.setVisible(
-            has_bubbles or not self.member_bar.isHidden())
+            has_bubbles or self.member_bar.available)
         if has_bubbles and was_hidden:
             self.page_splitter.setSizes([500, 500])
 
     async def run_workflow_async(self, from_member_id=None, feed_back=False):
-        workflow = self.workflow
-        runs = get_run_manager()
         self.input_widget.send_button.update_icon(is_generating=True)
+        self.message_collection.refresh_waiting_bar(set_visibility=False)
         try:
-            await runs.start(workflow, from_member_id, feed_back=feed_back)
+            await system.manager.runs.start(self.workflow, from_member_id, feed_back=feed_back)
 
         except Exception as e:
+            if not shiboken6.isValid(self.message_collection.scroll_area):  # app closing
+                return
+            if getattr(e, 'saved_to_chat', False):
+                self.message_collection.refresh(block_autorun=True)
+            else:
+                display_message(
+                    message=str(e),
+                    icon=QMessageBox.Critical,
+                )
             if 'AP_DEV_MODE' in os.environ:
                 raise e  # re-raise the exception for debugging
-            display_message(
-                message=str(e),
-                icon=QMessageBox.Critical,
-            )
-        finally:
-            # End the turn on whichever widget displays this context now; the
-            # user may have switched this widget to another context mid-run.
-            # If the context is still running (this call was a duplicate
-            # no-op), leave the UI in its responding state.
-            widget = runs.get_display(workflow.context_id)
-            if (widget and not runs.is_running(workflow.context_id)
-                    and getattr(widget.workflow, 'context_id', None) == workflow.context_id):
-                widget.end_turn()
-                await widget.try_generate_title()
 
     def new_sentence(self, role, member_id, sentence):
         with self.workflow.message_history.thread_lock:
-            if (role, member_id) not in self.message_collection.last_member_bubbles:
-                from utils.messages import Message
-                msg = Message(msg_id=-1, role=role, content=sentence, member_id=member_id)
-                self.message_collection.insert_bubble(msg)
-                self.message_collection.maybe_scroll_to_end()
-            else:
-                last_member_bubble = self.message_collection.last_member_bubbles[(role, member_id)]
-                last_member_bubble.bubble.append_text(sentence)
+            collection = self.message_collection
+            if current := collection.last_member_bubbles.get((role, member_id)):
+                current.bubble.append_text(sentence)
+                return
+
+            from plugins.workflows.utils.messages import Message
+            msg = Message(msg_id=-1, role=role, content=sentence, member_id=member_id)
+            if collection.is_bubble_shown(msg):
+                collection.insert_bubble(msg)
+                collection.maybe_scroll_to_end()
 
     def end_turn(self):
         self.workflow.responding = False
         self.input_widget.send_button.update_icon(is_generating=False)
         self.workflow.message_history.refresh_messages()
 
+        self.message_collection.waiting_for_bar.load()
         self.message_collection.refresh_waiting_bar(set_visibility=True)
         if self.workflow_settings:
             self.workflow_settings.refresh_member_highlights()
@@ -398,29 +433,9 @@ class ChattableWorkflowWidget(ConfigWidget):
         self.restore_scroll_pos = 0  # pin to bottom
         self.load()
 
-    def get_preload_messages(self, config):
-        member_type = config.get('_TYPE', 'agent')
-        if member_type == 'workflow':
-            wf_members = config.get('members', [])
-            agent_members = [member_data for member_data in wf_members if member_data.get('config', {}).get('_TYPE', 'agent') == 'agent']
-
-            if len(agent_members) == 1:
-                agent_config = agent_members[0].get('config', {})
-                preload_msgs = agent_config.get('chat.preload.data', [])
-                member_id = agent_members[0]['id']
-                return member_id, preload_msgs
-            else:
-                return None, []
-
-        elif member_type == 'agent':
-            preload_msgs = config.get('chat.preload.data', [])
-            member_id = 2
-            return member_id, preload_msgs
-        else:
-            return None, []
-
     async def try_generate_title(self):
-        current_title = self.workflow.chat_title
+        workflow = self.workflow
+        current_title = workflow.chat_title
         if current_title != '':
             return
 
@@ -429,10 +444,10 @@ class ChattableWorkflowWidget(ConfigWidget):
 
         if not model_name:
             return
-        if not self.workflow.message_history.count(incl_roles=('user',)) == 1:
+        if not workflow.message_history.count(incl_roles=('user',)) == 1:
             return
 
-        user_msg = self.workflow.message_history.last(incl_roles=('user',))
+        user_msg = workflow.message_history.last(incl_roles=('user',))
 
         model_obj = convert_model_json_to_obj(model_name)
 
@@ -446,7 +461,13 @@ class ChattableWorkflowWidget(ConfigWidget):
 
             # title = system.manager.providers.get_scalar(prompt, single_line=True, model_obj=model_obj)
             title = title.replace('\n', ' ').strip("'").strip('"')
-            
+
+            if self.workflow is not workflow:
+                sql.execute("UPDATE contexts SET name = ? WHERE id = ?",
+                            (title, workflow.context_id))
+                workflow.chat_title = title
+                return
+
             header = self.workflow_settings.header_widget
             if hasattr(header, 'context_bar'):
                 title_label = header.context_bar.title_label
@@ -515,7 +536,7 @@ class ChattableWorkflowWidget(ConfigWidget):
         def load(self):
             self.workflow_params_input.load()
             self.instant_run_button.auto_enable(
-                self.parent.workflow_settings.get_config())
+                resolve_members(self.parent.workflow_settings.get_config()))
             self.update_for_next_member()
 
         def update_for_next_member(self):
@@ -529,13 +550,17 @@ class ChattableWorkflowWidget(ConfigWidget):
                 self.set_user_mode()
                 return
 
-            next_expected_member_type = next_expected_member.config.get('_TYPE', 'agent')
+            workflow = self.parent.workflow
+            first_member = next(iter(workflow.members.values()))
+            # Messages sent while running are queued
+            queueable = system.manager.runs.is_running(workflow.context_id) \
+                and first_member.config.get('_TYPE', 'agent') == 'user'
 
-            if next_expected_member_type == 'user':
+            if next_expected_member.config.get('_TYPE', 'agent') == 'user' or queueable:
                 self.set_user_mode()
             else:
                 self.set_non_user_mode()
-            self.send_button.update_icon(is_generating=False)
+            self.parent.refresh_run_state()
 
         def set_user_mode(self):
             """Show message text with send button (joined style)"""
@@ -586,6 +611,7 @@ class ChattableWorkflowWidget(ConfigWidget):
                     icon_size_percent=0.6,
                 )
                 self.setMaximumWidth(25)
+                self.setProperty('borderless', True)
 
         class ToggleProjectButton(ToggleIconButton):
             def __init__(self, parent):
@@ -597,6 +623,7 @@ class ChattableWorkflowWidget(ConfigWidget):
                     icon_size_percent=0.68,
                 )
                 self.setMaximumWidth(25)
+                self.setProperty('borderless', True)
                 self.hide()
 
         class WorkflowParamsInput(ConfigFields):
@@ -659,12 +686,18 @@ class ChattableWorkflowWidget(ConfigWidget):
                 self.on_resize()
 
             def on_resize(self):
-                self.setFixedHeight(self.sizeHint().height())
-                # Trigger layout update for parent widgets
-                self.updateGeometry()
+                height = self.sizeHint().height()
+                changed = height != self.maximumHeight()
+                self.setFixedHeight(height)
                 # Also update send button height to match
                 if hasattr(self.parent, 'send_button'):
-                    self.parent.send_button.setFixedHeight(self.sizeHint().height())
+                    self.parent.send_button.setFixedHeight(height)
+                if changed:
+                    # Lay out every ancestor now, rather than a level per event loop pass, painting each step
+                    widget = self
+                    while widget := widget.parentWidget():
+                        if layout := QWidget.layout(widget):  # many widgets shadow layout() with an attribute
+                            layout.activate()
 
             def keyPressEvent(self, event):
                 combo = event.keyCombination()
@@ -686,9 +719,17 @@ class ChattableWorkflowWidget(ConfigWidget):
                             return
 
                         workflow = self.parent.parent.workflow
-                        if not get_run_manager().is_running(workflow.context_id):
+                        if not system.manager.runs.is_running(workflow.context_id):
                             self.enterPressed.emit()
                             return
+                        self.parent.parent.on_queue_message()
+                        return
+
+                chat_widget = self.parent.parent
+                if (key == Qt.Key.Key_Up and mod == Qt.KeyboardModifier.NoModifier and not self.toPlainText()
+                        and system.manager.runs.held.get(chat_widget.workflow.context_id)):
+                    chat_widget.edit_queued(-1)
+                    return
 
                 super().keyPressEvent(event)
 
@@ -700,10 +741,6 @@ class ChattableWorkflowWidget(ConfigWidget):
                 return QSize(self.width(), content_height)
 
             # files = []
-
-            # mouse hover event show mic button
-            def enterEvent(self, event):
-                super().enterEvent(event)
 
             def leaveEvent(self, event):
                 # if not self.button_bar.mic_button.isChecked():
@@ -717,9 +754,17 @@ class ChattableWorkflowWidget(ConfigWidget):
                 self.setMinimumWidth(50)
                 self.setMinimumHeight(35)
                 self.setProperty("class", "send")
+                self.is_generating = False
+                self.click_block = QTimer(self, singleShot=True, interval=500)
                 self.update_icon(is_generating=False)
 
+            def hitButton(self, pos):
+                return not self.click_block.isActive() and super().hitButton(pos)
+
             def update_icon(self, is_generating):
+                if is_generating != self.is_generating:
+                    self.click_block.start()
+                self.is_generating = is_generating
                 # with no message or parameter inputs, the button just runs
                 inputs = self.parent  # params input is built after this button
                 is_run = not is_generating and hasattr(inputs, 'workflow_params_input') \
@@ -756,8 +801,25 @@ class ChattableWorkflowWidget(ConfigWidget):
             self.propagate_config = False
             self.conf_namespace = 'chat'
             self.member = None
-            self.settings_class = None
+            self.available = False  # shown while the chat header or the bar is hovered
+            self.hover_timer = QTimer(self, singleShot=True, interval=300)
+            self.hover_timer.timeout.connect(self.update_visibility)
+            self.installEventFilter(self)
             self.hide()
+
+        def eventFilter(self, watched, event):
+            if event.type() in (QEvent.Enter, QEvent.Leave):
+                self.hover_timer.start()
+            return False
+
+        def after_init(self):
+            if self.schema:
+                add_live_speed_label(self)
+
+        def update_visibility(self):
+            header = self.parent.workflow_settings.header_widget
+            hovered = header.underMouse() or self.underMouse() or QApplication.activePopupWidget()
+            self.setVisible(bool(self.available and hovered))
 
         def resizeEvent(self, event):
             super().resizeEvent(event)
@@ -781,34 +843,31 @@ class ChattableWorkflowWidget(ConfigWidget):
 
         @override
         def load(self):
-            if not self.parent.show_member_bar or self.workflow_editor_visible():
+            self.available = self.parent.show_member_bar and not self.workflow_editor_visible()
+            if not self.available:
                 self.member = None
                 self.hide()
                 return
             self.member = self.find_member()
-            settings_class = None
-            if self.member:
-                settings_class = get_member_settings_class(
-                    self.member.member_type)
+            settings_class = self.member and get_member_settings_class(self.member.member_type)
             page_class = getattr(settings_class, 'chat_bar_page', None)
             if page_class is None:
                 self.member = None
-                self.hide()
-                return
-
-            if settings_class is not self.settings_class:
-                self.settings_class = settings_class
-                self.schema = [
-                    dict(param_dict, row_key=0)
-                    for param_dict in page_class.schema
-                    if self.param_key(param_dict)
-                    in settings_class.chat_bar_keys
-                ]
+            keys = settings_class.chat_bar_keys if self.member else ()
+            workflow_options = self.parent.workflow_settings.workflow_options
+            schema = [
+                dict(param_dict, row_key=0)
+                for param_dict in getattr(page_class, 'schema', []) + workflow_options.schema
+                if self.param_key(param_dict) in keys + ('speed_override',)
+            ]
+            if schema != self.schema:
+                self.schema = schema
                 self.build_schema()
 
-            self.load_config(self.member.member_config)
+            member_config = self.member.member_config if self.member else {}
+            self.load_config({**member_config, 'chat.speed_override': workflow_options.config.get('speed_override')})
             super().load()
-            self.show()
+            self.update_visibility()
 
         @staticmethod
         def param_key(param_dict):
@@ -817,21 +876,24 @@ class ChattableWorkflowWidget(ConfigWidget):
 
         def save_config(self):
             member = self.member
-            for param_dict in self.schema:
-                member.member_config.pop(
-                    f'{self.conf_namespace}.{self.param_key(param_dict)}',
-                    None)
-            member.member_config.update(self.config)
-            if member.linked_id:
-                save_linked_config(member.linked_id, member.member_config)
-
             workflow_settings = self.parent.workflow_settings
+            workflow_settings.workflow_options.config['speed_override'] = self.config.pop('chat.speed_override', None)
+            workflow_settings.workflow_options.load()
+            if member:
+                for param_dict in self.schema:
+                    member.member_config.pop(
+                        f'{self.conf_namespace}.{self.param_key(param_dict)}',
+                        None)
+                member.member_config.update(self.config)
+                if member.linked_id:
+                    save_linked_config(member.linked_id, member.member_config)
+
             workflow_settings.update_config()
 
             member_config_widget = workflow_settings.member_config_widget
             shown_id = getattr(member_config_widget.config_widget,
                                'member_id', None)
-            if shown_id == member.id:
+            if member and shown_id == member.id:
                 member_config_widget.display_member(member=member)
 
     class AttachmentBar(QWidget):
@@ -894,13 +956,6 @@ class ChattableWorkflowWidget(ConfigWidget):
 
                 self.layout.addWidget(remove_button)
                 self.layout.addStretch(1)
-
-            def update_widget(self):
-                icon_provider = QFileIconProvider()
-                icon = icon_provider.icon(QFileInfo(self.filepath))
-                if icon is None or not isinstance(icon, QIcon):
-                    icon = QIcon()  # Fallback to a default QIcon if no valid icon is found
-                self.icon_label.setPixmap(icon.pixmap(16, 16))
 
             def on_delete_click(self):
                 self.parent.remove_attachment(self)

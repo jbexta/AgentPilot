@@ -1,5 +1,3 @@
-from typing import Any
-
 from plugins.workflows.members import Block
 from utils.helpers import set_module_type
 
@@ -20,14 +18,11 @@ class Text(Block):
             },
         }
 
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
-
     async def receive(self):
         """The entry response method for the member."""
         content = await self.get_content()
         yield self.default_role, content
-        self.workflow.save_message(self.default_role, content, self.full_member_id())  # , logging_obj)
+        self.save_output(self.default_role, content)
 
 
 # @set_module_type(module_type='Members', plugin='BLOCK', settings='ModuleBlockSettings')

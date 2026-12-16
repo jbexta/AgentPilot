@@ -1,31 +1,20 @@
-import asyncio
 import json
-import math
 import os
-from collections import defaultdict
-from datetime import datetime, timedelta
+import re
+from datetime import datetime
 from pathlib import Path
 
-import qasync
+import yaml
 from claude_agent_sdk import project_key_for_directory
-from PySide6.QtCore import QPointF, QRectF, QThread, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import (
-    QAbstractItemView,
     QComboBox,
-    QFrame,
     QLabel,
     QMessageBox,
     QPushButton,
-    QScrollArea,
-    QTableWidget,
-    QTableWidgetItem,
-    QToolTip,
     QWidget,
 )
 
-from gui import style
-from gui.gui_utils.helpers import clear_layout
 from gui.gui_utils.layouts import CHBoxLayout, CVBoxLayout
 from gui.widgets.config_fields import ConfigFields
 from gui.widgets.config_joined import ConfigJoined
@@ -34,6 +23,7 @@ from plugins.files.widgets.file_tree import FileTree
 from plugins.claude_code.members.conversation.claude_code import (
     agent_tool_json, format_tool_result_content)
 from plugins.claude_code.utils.projects import DEFAULT_CWD, get_default_cwd
+from plugins.workflows.widgets.memory_files import BODY_FIELD, MemoryFiles
 from plugins.workflows.widgets.agent_context import AgentContext
 from plugins.claude_code.widgets.cc_user_settings import (
     CCSettings_Advanced,
@@ -42,13 +32,17 @@ from plugins.claude_code.widgets.cc_user_settings import (
     CCSettings_Permissions,
     settings_path,
 )
+from plugins.projects.utils import worktrees
 from utils import sql
 from utils.helpers import (
     display_message,
     display_message_box,
+    get_text,
     set_module_type,
 )
 
+INDEX = 'MEMORY.md'
+FRONTMATTER = re.compile(r'\A---\n(.*?)\n---\n?', re.S)
 
 META_LINE_TYPES = {
     'permission-mode',
@@ -236,15 +230,24 @@ def _build_resume_chains(sessions_by_cwd):
 
 
 def _extract_messages(chain):
-    """Yield (role, msg, unix, source_uuid) tuples from a resume chain.
+    """Yield (role, msg, unix, source_uuid, session_id) tuples from a
+    resume chain.
 
     Multi-block lines emit one tuple per block; ``source_uuid`` is the
     parent line's uuid in all cases (so dedupe on re-import is by line,
     not by block — re-imports won't double-count a previously-imported
     multi-block line).
     """
-    seen_uuids = set()
+    write_originals = {}
     for _sid, lines in chain:
+        for ln in lines:
+            result = ln.get('toolUseResult')
+            if isinstance(result, dict) and result.get('type') == 'update':
+                for block in ln['message']['content']:
+                    write_originals[block.get('tool_use_id')] = result['originalFile']
+
+    seen_uuids = set()
+    for sid, lines in chain:
         for ln in lines:
             ltype = ln.get('type')
             if ltype in META_LINE_TYPES:
@@ -263,7 +266,7 @@ def _extract_messages(chain):
                 content = msg.get('content')
                 if isinstance(content, str):
                     if content.strip() and not _is_command_message(content):
-                        yield 'user', content, ts, uuid
+                        yield 'user', content, ts, uuid, sid
                 elif isinstance(content, list):
                     for block in content:
                         if not isinstance(block, dict):
@@ -271,17 +274,17 @@ def _extract_messages(chain):
                         if block.get('type') == 'tool_result':
                             yield ('agent_tool_result',
                                    format_tool_result_content(block.get('content')),
-                                   ts, uuid)
+                                   ts, uuid, sid)
                         elif block.get('type') == 'text':
                             text = block.get('text', '')
                             if text.strip():
-                                yield 'user', text, ts, uuid
+                                yield 'user', text, ts, uuid, sid
             elif ltype == 'assistant':
                 msg = ln.get('message') or {}
                 content = msg.get('content')
                 if isinstance(content, str):
                     if content.strip():
-                        yield 'assistant', content, ts, uuid
+                        yield 'assistant', content, ts, uuid, sid
                 elif isinstance(content, list):
                     for block in content:
                         if not isinstance(block, dict):
@@ -290,18 +293,19 @@ def _extract_messages(chain):
                         if btype == 'text':
                             text = block.get('text', '')
                             if text.strip():
-                                yield 'assistant', text, ts, uuid
+                                yield 'assistant', text, ts, uuid, sid
                         elif btype == 'thinking':
                             think = block.get('thinking', '')
                             if think.strip():
-                                yield 'thinking', think, ts, uuid
+                                yield 'thinking', think, ts, uuid, sid
                         elif btype == 'tool_use':
                             yield ('agent_tool',
                                    agent_tool_json(
                                        block.get('id'),
                                        block.get('name', ''),
-                                       block.get('input')),
-                                   ts, uuid)
+                                       block.get('input'),
+                                       write_originals.get(block.get('id'), '')),
+                                   ts, uuid, sid)
 
 
 def _chain_name(chain):
@@ -360,7 +364,6 @@ def import_claude_code_sessions():
         member_id = '2'
 
         for chain in chains:
-            root_sid = chain[0][0]
             messages = list(_extract_messages(chain))
             if not messages:
                 unchanged += 1
@@ -382,14 +385,15 @@ def import_claude_code_sessions():
                 )
 
             inserted = 0
-            for role, msg, unix, source_uuid in messages:
+            for role, msg, unix, source_uuid, session_id in messages:
                 if source_uuid and source_uuid in existing_uuids:
                     continue
                 log_obj = {
                     'context_id': context_id,
                     'member_id': member_id,
-                    'session_id': root_sid,
+                    'session_id': session_id,
                     'source_uuid': source_uuid,
+                    'uuid': source_uuid,
                 }
                 sql.execute(
                     "INSERT INTO contexts_messages "
@@ -434,6 +438,7 @@ def delete_imported_sessions():
     if not context_ids:
         return {'chats': 0, 'messages': 0}
 
+    worktrees.discard_chats(context_ids)
     placeholders = ','.join('?' * len(context_ids))
     params = tuple(context_ids)
     msg_count = sql.get_scalar(
@@ -453,172 +458,27 @@ def delete_imported_sessions():
     return {'chats': len(context_ids), 'messages': msg_count}
 
 
-CHART_DAYS = 30
-SERIES_COLORS = ['#3987e5', '#d95926', '#199e70', '#c98500', '#d55181']
-OTHER_COLOR = '#6b6b68'
-TOKEN_FIELDS = (
-    ('input', 'input_tokens'),
-    ('output', 'output_tokens'),
-    ('cache_write', 'cache_creation_input_tokens'),
-    ('cache_read', 'cache_read_input_tokens'),
-)
-
-
-def scan_local_usage():
-    """Aggregate token usage from every Claude Code session log.
-
-    Streamed responses repeat one message across several lines, so lines
-    are deduplicated by message id, keeping the last (final) usage.
-    """
-    latest = {}
-    for path in (Path.home() / '.claude' / 'projects').rglob('*.jsonl'):
-        lines = _read_jsonl(path)
-        project_dir = _session_cwd(lines) or 'Unknown'
-        for ln in lines:
-            msg = ln.get('message') or {}
-            if (ln.get('type') != 'assistant' or not msg.get('usage')
-                    or msg.get('model') == '<synthetic>'):
-                continue
-            latest[msg.get('id') or ln.get('uuid')] = (project_dir, ln)
-
-    by_day = defaultdict(lambda: defaultdict(int))
-    models = defaultdict(lambda: defaultdict(int))
-    projects = defaultdict(lambda: {
-        'sessions': set(), 'messages': 0, 'tokens': 0, 'last': 0})
-    for project_dir, ln in latest.values():
-        msg = ln['message']
-        counts = {k: msg['usage'].get(f) or 0 for k, f in TOKEN_FIELDS}
-        total = sum(counts.values())
-        unix = _iso_to_unix(ln.get('timestamp'))
-        model = models[msg['model']]
-        model['messages'] += 1
-        for key, val in counts.items():
-            model[key] += val
-        model['total'] += total
-        by_day[datetime.fromtimestamp(unix).date()][msg['model']] += total
-        project = projects[project_dir]
-        project['sessions'].add(ln.get('sessionId'))
-        project['messages'] += 1
-        project['tokens'] += total
-        project['last'] = max(project['last'], unix)
-    return {'by_day': by_day, 'models': models, 'projects': projects}
-
-
-def _fmt_tokens(n):
-    for size, suffix in ((1e9, 'B'), (1e6, 'M'), (1e3, 'K')):
-        if n >= size:
-            return f'{n / size:.1f}{suffix}'
-    return str(n)
-
-
-def _nice_step(raw):
-    mag = 10 ** math.floor(math.log10(raw))
-    return next(m * mag for m in (1, 2, 5, 10) if m * mag >= raw)
-
-
-class UsageChart(QWidget):
-    """Stacked daily bar chart, one colored segment per series."""
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setMouseTracking(True)
-        self.setFixedHeight(240)
-        self.days, self.colors, self.totals, self.tips = [], {}, [], []
-
-    def set_data(self, days, colors, totals, tips):
-        self.days, self.colors, self.totals, self.tips = (
-            days, colors, totals, tips)
-        self.update()
-
-    def _plot_rect(self):
-        return QRectF(self.rect()).adjusted(52, 8, -8, -24)
-
-    def paintEvent(self, event):
-        if not self.days:
-            return
-        painter = QPainter(self)
-        rect = self._plot_rect()
-        peak = max(sum(t.values()) for t in self.totals) or 1
-        step = _nice_step(peak / 4)
-        top = math.ceil(peak / step) * step
-        text = QColor(style.TEXT_COLOR)
-        grid = QColor(text)
-        grid.setAlphaF(0.15)
-
-        for i in range(round(top / step) + 1):
-            y = rect.bottom() - i * step / top * rect.height()
-            painter.setPen(QPen(grid, 1))
-            painter.drawLine(QPointF(rect.left(), y), QPointF(rect.right(), y))
-            painter.setPen(text)
-            painter.drawText(QRectF(0, y - 8, rect.left() - 6, 16),
-                             Qt.AlignRight | Qt.AlignVCenter,
-                             _fmt_tokens(i * step))
-
-        slot = rect.width() / len(self.days)
-        last = len(self.days) - 1
-        for i, (day, totals) in enumerate(zip(self.days, self.totals)):
-            if i % 5 == last % 5:
-                painter.setPen(text)
-                painter.drawText(
-                    QRectF(rect.left() + i * slot - 30, rect.bottom() + 4,
-                           slot + 60, 18),
-                    Qt.AlignHCenter | Qt.AlignTop, f'{day:%d %b}')
-            painter.setPen(Qt.NoPen)
-            y = rect.bottom()
-            for name, color in self.colors.items():
-                h = totals.get(name, 0) / top * rect.height()
-                if h <= 0:
-                    continue
-                painter.setBrush(QColor(color))
-                painter.drawRect(QRectF(rect.left() + i * slot + slot * 0.1,
-                                        y - h, slot * 0.8, max(h - 1, 1)))
-                y -= h
-
-    def mouseMoveEvent(self, event):
-        rect = self._plot_rect()
-        pos = event.position()
-        if not self.days or not rect.contains(pos):
-            QToolTip.hideText()
-            return
-        idx = int((pos.x() - rect.left()) / (rect.width() / len(self.days)))
-        QToolTip.showText(event.globalPosition().toPoint(),
-                          self.tips[idx], self)
-
-
-def _section_label(text):
-    label = QLabel(text)
-    font = label.font()
-    font.setBold(True)
-    font.setPointSize(font.pointSize() + 1)
-    label.setFont(font)
-    return label
-
-
-def _fill_table(table, headers, rows):
-    table.clear()
-    table.setColumnCount(len(headers))
-    table.setRowCount(len(rows))
-    table.setHorizontalHeaderLabels(headers)
-    for r, row in enumerate(rows):
-        for c, val in enumerate(row):
-            item = QTableWidgetItem(str(val))
-            if c:
-                item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
-            table.setItem(r, c, item)
-    table.resizeColumnsToContents()
-    table.setFixedHeight(
-        table.horizontalHeader().height()
-        + sum(table.rowHeight(r) for r in range(len(rows))) + 4)
-
-
 def auto_memory_dir(scope, project_dir=None):
-    """The selected project's auto-memory folder, or None if there isn't
-    one. Auto-memory is per project, so ``user`` scope has none."""
+    """The selected project's auto-memory folder, which may not exist yet.
+    Auto-memory is per project, so ``user`` scope has none."""
     if scope == 'user' or not project_dir:
         return None
-    memory_dir = (Path.home() / '.claude' / 'projects'
-                  / project_key_for_directory(project_dir) / 'memory')
-    return memory_dir if memory_dir.is_dir() else None
+    return (Path.home() / '.claude' / 'projects'
+            / project_key_for_directory(project_dir) / 'memory')
+
+
+def split_frontmatter(text):
+    """(frontmatter dict of strings, body) of a memory file."""
+    match = FRONTMATTER.match(text)
+    if not match:
+        return {}, text
+    meta = yaml.load(match[1], Loader=yaml.BaseLoader) or {}
+    return meta, text[match.end():].lstrip('\n')
+
+
+def type_holder(meta):
+    """Older memories keep ``type`` at the top level."""
+    return meta if 'type' in meta else meta.setdefault('metadata', {})
 
 
 def claude_md_location(scope, project_dir=None):
@@ -658,7 +518,6 @@ class Page_Claude_Settings(ConfigTabs):
         self.layout.insertWidget(0, self.scope_bar)
 
         self.pages = {
-            'Usage': self.Page_Usage(parent=self),
             'Import': self.Page_Import(parent=self),
             'Defaults': self.Page_Defaults(parent=self),
             'CLAUDE.md': self.Page_ClaudeMd(parent=self),
@@ -783,152 +642,6 @@ class Page_Claude_Settings(ConfigTabs):
                 super().update_config()
                 self.parent.context.load()
 
-    class Page_Usage(QScrollArea):
-        def __init__(self, parent):
-            super().__init__(parent)
-            self.parent = parent
-            self.propagate_config = False
-            self.setWidgetResizable(True)
-            self.setFrameShape(QFrame.NoFrame)
-            body = QWidget()
-            self.setWidget(body)
-            self.layout = CVBoxLayout(body)
-            self.layout.setSpacing(8)
-
-            self.refresh_btn = QPushButton('Refresh')
-            self.refresh_btn.clicked.connect(self.refresh)
-            self.status_lbl = QLabel('')
-            self.status_lbl.setWordWrap(True)
-            row = CHBoxLayout()
-            row.setSpacing(12)
-            row.addWidget(self.status_lbl, 1)
-            row.addWidget(self.refresh_btn)
-            self.layout.addLayout(row)
-
-            self.local_header = _section_label('Claude Code activity')
-            self.layout.addWidget(self.local_header)
-            self.tiles_layout = CHBoxLayout()
-            self.tiles_layout.setSpacing(24)
-            self.layout.addLayout(self.tiles_layout)
-
-            self.layout.addWidget(QLabel(
-                f"Daily tokens by model, last {CHART_DAYS} days"))
-            self.legend_layout = CHBoxLayout()
-            self.legend_layout.setSpacing(16)
-            self.layout.addLayout(self.legend_layout)
-            self.chart = UsageChart()
-            self.layout.addWidget(self.chart)
-
-            self.layout.addWidget(_section_label('By model'))
-            self.models_table = self._make_table()
-            self.layout.addWidget(self.models_table)
-            self.layout.addWidget(_section_label('By project'))
-            self.projects_table = self._make_table()
-            self.layout.addWidget(self.projects_table)
-            self.layout.addStretch(1)
-
-        @staticmethod
-        def _make_table():
-            table = QTableWidget()
-            table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-            table.setSelectionMode(QAbstractItemView.NoSelection)
-            table.verticalHeader().hide()
-            table.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-            return table
-
-        def load(self):
-            self.refresh()
-
-        @qasync.asyncSlot()
-        async def refresh(self):
-            if not self.refresh_btn.isEnabled():
-                return
-            self.refresh_btn.setEnabled(False)
-            self.status_lbl.setText('Loading…')
-            try:
-                # TEMP crash diagnosis: suspect off-thread scan disabled
-                # self._show_local(await asyncio.to_thread(scan_local_usage))
-                self.status_lbl.setText(
-                    f"Updated {datetime.now().strftime('%H:%M:%S')}")
-            finally:
-                self.refresh_btn.setEnabled(True)
-
-        def _show_local(self, data):
-            models, projects = data['models'], data['projects']
-            first_day = min(data['by_day'], default=None)
-            self.local_header.setText(
-                'Claude Code activity'
-                + (f' (local logs since {first_day:%d %b %Y})'
-                   if first_day else ''))
-
-            clear_layout(self.tiles_layout)
-            tiles = (
-                ('Tokens', _fmt_tokens(
-                    sum(m['total'] for m in models.values()))),
-                ('Output tokens', _fmt_tokens(
-                    sum(m['output'] for m in models.values()))),
-                ('Responses', f"{sum(m['messages'] for m in models.values()):,}"),
-                ('Sessions', f"{sum(len(p['sessions']) for p in projects.values()):,}"),
-                ('Projects', f'{len(projects):,}'),
-                ('Active days', f"{len(data['by_day']):,}"),
-            )
-            for name, value in tiles:
-                tile = CVBoxLayout()
-                tile.addWidget(_section_label(value))
-                tile.addWidget(QLabel(name))
-                self.tiles_layout.addLayout(tile)
-            self.tiles_layout.addStretch(1)
-
-            self._show_chart(data['by_day'], models)
-
-            _fill_table(
-                self.models_table,
-                ['Model', 'Responses', 'Input', 'Output', 'Cache write',
-                 'Cache read', 'Total'],
-                [[name, f"{m['messages']:,}", _fmt_tokens(m['input']),
-                  _fmt_tokens(m['output']), _fmt_tokens(m['cache_write']),
-                  _fmt_tokens(m['cache_read']), _fmt_tokens(m['total'])]
-                 for name, m in sorted(models.items(),
-                                       key=lambda kv: -kv[1]['total'])],
-            )
-            _fill_table(
-                self.projects_table,
-                ['Project', 'Sessions', 'Responses', 'Tokens',
-                 'Last active'],
-                [[os.path.basename(cwd) or cwd, len(p['sessions']),
-                  f"{p['messages']:,}", _fmt_tokens(p['tokens']),
-                  f"{datetime.fromtimestamp(p['last']):%d %b %H:%M}"]
-                 for cwd, p in sorted(projects.items(),
-                                      key=lambda kv: -kv[1]['tokens'])],
-            )
-
-        def _show_chart(self, by_day, models):
-            top = sorted(models, key=lambda m: -models[m]['total'])
-            series = sorted(top[:len(SERIES_COLORS)])
-            colors = dict(zip(series, SERIES_COLORS))
-            if len(top) > len(series):
-                colors['Other'] = OTHER_COLOR
-
-            today = datetime.now().date()
-            days = [today - timedelta(days=i)
-                    for i in reversed(range(CHART_DAYS))]
-            day_totals = [dict.fromkeys(colors, 0) for _ in days]
-            for totals, day in zip(day_totals, days):
-                for model, tokens in by_day.get(day, {}).items():
-                    totals[model if model in series else 'Other'] += tokens
-            tips = [
-                f'{day:%a %d %b}: {_fmt_tokens(sum(t.values()))}\n'
-                + '\n'.join(f'  {name}: {_fmt_tokens(val)}'
-                            for name, val in t.items() if val)
-                for day, t in zip(days, day_totals)]
-            self.chart.set_data(days, colors, day_totals, tips)
-
-            clear_layout(self.legend_layout)
-            for name, color in colors.items():
-                self.legend_layout.addWidget(QLabel(
-                    f'<span style="color:{color}">■</span> {name}'))
-            self.legend_layout.addStretch(1)
-
     class Page_ClaudeMd(FileTree):
         def __init__(self, parent):
             super().__init__(parent=parent, fixed_directory=True)
@@ -940,26 +653,127 @@ class Page_Claude_Settings(ConfigTabs):
                 bar.scope_combo.currentData() or 'user',
                 bar.project_combo.currentData(),
             )
+            root.mkdir(parents=True, exist_ok=True)
             self.set_root_directory(root)
             super().load()
             if claude_md:
                 self.navigate_to(claude_md)
 
-    class Page_Memory(FileTree):
-        def __init__(self, parent):
-            super().__init__(parent=parent, fixed_directory=True)
-            self.propagate_config = False
+    class Page_Memory(MemoryFiles):
+        """Claude Code's auto-memory of the selected project: a file per
+        memory with name, description and type frontmatter, each listed in
+        ``MEMORY.md``. Adding a memory or changing its name or description
+        updates its index line, keeping the title Claude gave it."""
+        fields_schema = [
+            {'text': 'Name', 'key': 'name', 'type': str, 'default': '',
+             'stretch_x': True, 'row_key': 0,
+             'visibility_predicate': lambda fields: 'type' in fields.config},
+            {'text': 'Type', 'key': 'type',
+             'type': ('user', 'feedback', 'project', 'reference'),
+             'default': 'project', 'row_key': 0,
+             'visibility_predicate': lambda fields: 'type' in fields.config},
+            {'text': 'Description', 'key': 'description', 'type': str,
+             'default': '', 'stretch_x': True,
+             'visibility_predicate': lambda fields: 'type' in fields.config},
+            BODY_FIELD,
+        ]
 
-        def load(self):
+        def __init__(self, parent):
+            super().__init__(parent=parent, columns=[
+                {'text': 'Name', 'key': 'name', 'type': str, 'stretch': True},
+                {'text': 'Type', 'key': 'type', 'type': str, 'width': 80},
+            ])
+
+        def directory(self):
             bar = self.parent.scope_bar
-            memory_dir = auto_memory_dir(
+            return auto_memory_dir(
                 bar.scope_combo.currentData() or 'user',
                 bar.project_combo.currentData(),
             )
-            self.horizontal_splitter.setVisible(memory_dir is not None)
-            if memory_dir:
-                self.set_root_directory(memory_dir)
-                super().load()
+
+        def notice_text(self):
+            if self.memory_dir:
+                return ''
+            return 'Memory is kept per project folder. Select a project above.'
+
+        def list_files(self):
+            return sorted(super().list_files(), key=lambda p: p.name != INDEX)
+
+        def row_texts(self, path):
+            config = self.read(path)
+            return [config.get('name', path.name), config.get('type', '')]
+
+        def read(self, path):
+            text = path.read_text()
+            if path.name == INDEX:
+                return {'body': text}
+            meta, body = split_frontmatter(text)
+            return {
+                'name': meta.get('name', path.stem),
+                'type': type_holder(meta).get('type', ''),
+                'description': meta.get('description', ''),
+                'body': body,
+            }
+
+        def write(self, path, config):
+            if path.name == INDEX:
+                return super().write(path, config)
+            meta, _ = split_frontmatter(
+                path.read_text() if path.exists() else '')
+            index_changed = (meta.get('name'), meta.get('description')) != (
+                config['name'], config['description'])
+            meta['name'] = config['name']
+            meta['description'] = config['description']
+            type_holder(meta)['type'] = config['type']
+            front = yaml.safe_dump(
+                meta, sort_keys=False, allow_unicode=True, width=1000)
+            super().write(
+                path, {'body': f'---\n{front}---\n\n{config["body"]}'})
+            if index_changed:
+                self.set_index_line(path, config)
+
+        def set_index_line(self, path, config=None):
+            """Update the line of *path* in ``MEMORY.md``, or remove it
+            when *config* is None."""
+            index = path.parent / INDEX
+            lines = index.read_text().splitlines() if index.exists() else []
+            pattern = re.compile(rf'^- \[(.*?)\]\({re.escape(path.name)}\)')
+            at = next((i for i, line in enumerate(lines)
+                       if pattern.match(line)), len(lines))
+            title = (pattern.match(lines[at])[1] if at < len(lines)
+                     else config and config['name'])
+            lines[at:at + 1] = [
+                f'- [{title}]({path.name}) — {config["description"]}'
+            ] if config else []
+            index.write_text(''.join(f'{line}\n' for line in lines))
+
+        def add_item(self):
+            name, ok = get_text(self, 'New memory', 'Name:')
+            slug = re.sub(r'[^a-z0-9]+', '-', name.lower()).strip('-')
+            if not (ok and slug):
+                return
+            path = self.memory_dir / f'{slug}.md'
+            if not path.exists():
+                self.memory_dir.mkdir(parents=True, exist_ok=True)
+                self.write(path, {'name': slug, 'type': 'project',
+                                  'description': '', 'body': ''})
+            self.load(select=path)
+
+        def delete_item(self):
+            path = self.selected_path()
+            if not path or path.name == INDEX:
+                return
+            retval = display_message_box(
+                icon=QMessageBox.Warning,
+                title='Delete memory',
+                text=f'Delete {path.name}?',
+                buttons=QMessageBox.Yes | QMessageBox.No,
+            )
+            if retval != QMessageBox.Yes:
+                return
+            path.unlink()
+            self.set_index_line(path)
+            self.load()
 
     class Page_Import(QWidget):
         def __init__(self, parent):

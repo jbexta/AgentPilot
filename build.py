@@ -111,7 +111,7 @@ class Builder:
         run_command([self.pyinstaller_path, "build.spec"])
 
     def copy_assets(self):
-        shutil.copy("data.db", "dist/data.db")
+        shutil.copy("blank.db", "dist/blank.db")
         shutil.copytree("docs/avatars", "dist/avatars", dirs_exist_ok=True)
 
     def rename_executable(self):

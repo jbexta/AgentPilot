@@ -1,0 +1,616 @@
+desc: Editors for media and text files (the video, image and text studios), with
+  their effects, AI operations and undo history, and the Videos page.
+Module types:
+  desc: The plugin adds the Studios, Image_tools, Image_effects, Audio_effects
+    and the image, audio, video, text and 3D operations module types, each listing
+    the modules it ships.
+Videos page:
+  desc: A settings page (it can be pinned to the sidebar) showing the video studio
+    as a full editor.
+  opens the editor:
+    desc: The page shows the menu bar, the timeline with its toolbar and track controls,
+      and the Preview, Collections, Script and Storyboard tabs.
+  restores the last project:
+    desc: The first time the page loads it opens the most recently used project.
+  generation badge:
+    desc: The page's sidebar button shows a done badge while a clip has an unseen
+      generation result.
+Video studio:
+  desc: A multi-track video editor. Projects are saved as `.agpm` JSON files and
+    every timeline edit is saved to the open project straight away.
+  Projects:
+    new:
+      desc: File > New asks first, then empties the timeline and storyboard and
+        forgets the project file.
+      cancel:
+        desc: Answering No keeps the project as it is.
+    save as:
+      desc: File > Save As asks for a file, adds the `.agpm` extension when it's missing,
+        writes the tracks, clips, resolution, frame rate and storyboard, and adds
+        the file to the recent files.
+      cancel:
+        desc: Cancelling the file prompt writes nothing.
+    save:
+      desc: File > Save writes the open project. Without one it asks for a file like
+        Save As.
+    open project:
+      desc: File > Open loads a `.agpm` project's tracks, clips, settings and storyboard,
+        and adds it to the recent files.
+    open media file:
+      desc: Opening a video, image or audio file starts a new project holding just
+        that file as a clip, with the canvas resized to the media's size.
+    file not found:
+      desc: Opening a file that no longer exists shows a File Not Found warning.
+    open recent:
+      desc: File > Open Recent lists up to ten recent files, newest first, and opens
+        the one chosen. With none it shows a disabled '(No recent files)'.
+    project settings:
+      desc: Edit > Project Settings sets the canvas width, height and frame rate.
+      cancel:
+        desc: Cancel leaves the canvas size and frame rate unchanged.
+      fit canvas to contents:
+        desc: The dialog's button sets the width and height to the bounds of the
+          clips shown in the preview.
+  Timeline:
+    default tracks:
+      desc: A new project has two tracks, Track 1 and Track 2.
+    add clip:
+      desc: The Add button lists the media clip types. The chosen clip follows the
+        mouse, snapped to a track, until a click places it there.
+      cancel:
+        desc: Escape or Delete drops the clip following the mouse.
+    right-click menu:
+      desc: Right-clicking the timeline moves the playhead there and shows the toolbar's
+        actions as a menu, with Add as a submenu of clip types.
+    drop files:
+      desc: Media files dropped on the timeline are added one after another from
+        the drop point, on the track under it. Other files are ignored.
+    select clip:
+      desc: Clicking a clip selects it and shows its settings in the Properties tab.
+        Clicking an empty spot deselects it and hides the tab.
+    move clip:
+      desc: Dragging a clip moves it along the timeline and between tracks, snapped
+        to track rows and never before the start.
+      snapping:
+        desc: A dragged clip's start or end snaps to a nearby edge of another clip.
+    trim clip:
+      desc: Dragging either end of a selected clip trims it. Video and audio clips
+        can't grow past their source's length, and keep at least one frame.
+      image clips:
+        desc: Image clips can be stretched to any length.
+    lock:
+      desc: Lock toggles the selected clips' lock. A locked clip can't be moved along
+        the timeline or trimmed, and has a line along its bottom.
+    disable:
+      desc: Disable toggles the selected clips off. Disabled clips are faded, and
+        left out of the preview and render.
+    split:
+      desc: Split cuts the selected clips in two at the playhead.
+      playhead outside the clip:
+        desc: A clip the playhead isn't inside is left whole.
+    set duration:
+      desc: Set Duration opens a dialog with the duration and end time of the first
+        selected clip, kept in step with each other. OK applies the duration to
+        every selected clip that isn't locked.
+      cancel:
+        desc: Cancel leaves the clips unchanged.
+      locked clips:
+        desc: With only locked clips selected the dialog doesn't open.
+    copy and paste:
+      desc: Ctrl+C copies the selected clips. Ctrl+V or Paste attaches the copies
+        to the mouse, keeping their relative positions, until a click places them.
+      other clipboard content:
+        desc: Pasting when the clipboard doesn't hold copied clips does nothing.
+    delete:
+      desc: Delete, or the Delete key, asks before removing the selected clips.
+      cancel:
+        desc: Answering No keeps the clips.
+    escape clears the selection:
+      desc: Pressing Escape on the timeline deselects every clip.
+    playhead:
+      desc: Clicking an empty spot moves the playhead there, and dragging scrubs it.
+        The preview and time label follow the playhead.
+    loop region:
+      desc: Loop adds start and end flags around the five seconds from the playhead,
+        and removes them when pressed again.
+      drag flags:
+        desc: Dragging a flag's handle moves it, snapped to a frame and kept on its
+          side of the other flag.
+    zoom:
+      desc: The Zoom In and Zoom Out buttons, the View menu and Ctrl+wheel stretch
+        the timeline horizontally.
+    toolbar state:
+      desc: Clip actions are disabled with nothing selected, and Group needs more
+        than one clip. The Operations, Effects, Extract and Add to Collection menus
+        match the single selected clip's type.
+    volume:
+      desc: For a single video or audio clip, the Volume menu's slider sets its
+        volume from 0 to 200%, snapping to 100% while dragged. The waveform fades
+        below 100% and turns green above it.
+    operations menu:
+      desc: Operations lists the AI operation modules for the selected clip's type.
+    effects menu:
+      desc: Effects lists the effect modules for the selected clip's type, video
+        clips having both video and audio effects.
+    extract audio track:
+      desc: Extract > Audio Track adds the video's audio as a clip on the track below,
+        at the same start, and mutes the video clip.
+    extract frame:
+      desc: Extract > Frame saves the current, first or last frame of the video clip
+        as a PNG beside the video, and adds it as an image clip on the track below,
+        at the playhead.
+    split at transitions:
+      desc: Extract > Transitions splits a video clip at each detected shot change
+        inside it.
+    add to collection:
+      desc: Add to Collection lists the media collections, and adds the selected
+        clip's file to the one chosen.
+  Tracks:
+    add track:
+      desc: '+ Add Track adds a track row and its controls.'
+    delete track:
+      desc: A track's menu button offers Delete Track, which removes the track.
+    track settings:
+      desc: Each track has a name, a volume slider and a pan slider, saved with the
+        project. The track volume scales its clips' volume.
+    edits kept when tracks change:
+      desc: Adding or deleting a track keeps the other tracks' names and volumes.
+  Preview:
+    shows the frame at the playhead:
+      desc: The preview shows the frame at the playhead of every enabled video and
+        image clip under it, layered by track. Audio clips show nothing.
+    playback:
+      desc: The play button starts and pauses playback, moving the playhead and time
+        label with the clips' frames and audio.
+    loop playback:
+      desc: With a loop region, playback jumps back to the loop start at the loop
+        end.
+    mute:
+      desc: The mute button toggles the audio and its icon.
+    transform clips:
+      desc: A clip in the preview can be dragged to move it, scaled from a corner
+        handle, and rotated with Ctrl+drag. The changes are saved to the clip.
+    snap to canvas:
+      desc: A dragged preview clip snaps its edges or centre to the canvas edges or
+        centre when within 5% of the canvas size, showing a dashed guide line.
+    open in studio:
+      desc: Shown as a file preview, the studio only shows its preview. Hovering
+        it shows an 'Open in studio' button that opens the full editor.
+  Render:
+    desc: File > Render opens the render settings, then renders the timeline to
+      a video file behind a progress dialog.
+    defaults:
+      desc: The dialog starts with MP4 (H.264), the project's resolution and frame
+        rate, High quality, AAC stereo audio and the whole timeline.
+    conditional settings:
+      desc: Custom resolution, frame rate and CRF fields, the audio settings and the
+        frame range only show when they apply. Use Loop Region only shows with a
+        loop region.
+    output path required:
+      desc: Rendering without an output path shows a warning and keeps the dialog
+        open.
+    extension added:
+      desc: An output path without an extension gets the chosen format's.
+    overwrite:
+      desc: An existing output file asks before being overwritten. No keeps the dialog
+        open.
+    cancel:
+      desc: Cancel closes the dialog without rendering.
+    resolved settings:
+      desc: The frame range is the whole timeline, the typed range, or the loop region,
+        and the format, quality, audio and channel choices become codec settings.
+    renders the timeline:
+      desc: Rendering writes the composited clips and mixed audio to the output file,
+        showing progress, then 'Render complete!' with a Close button.
+    nothing to render:
+      desc: An empty frame range shows 'No frames to render.' as the error.
+    cancel render:
+      desc: Cancelling stops the render and deletes the partial output.
+  Collections:
+    desc: The Characters and Scenes tabs hold a shared library of named items, each
+      a folder of labelled media files, available to every project.
+    add item:
+      desc: The add button asks for a name and adds the item, inside the selected
+        item if there is one, which then shows as a folder.
+    duplicate name:
+      desc: A name already used beside it shows an error.
+    cancel:
+      desc: Cancelling the name prompt adds nothing.
+    delete item:
+      desc: The delete button asks, then deletes the item and everything inside
+        it. No keeps it.
+    rename item:
+      desc: Editing an item's name renames its folder. A name already used shows
+        an error and puts the old name back.
+    add file:
+      desc: With an item selected, the add file button copies a chosen file into
+        it under a label, numbering the label if it's taken.
+    no item selected:
+      desc: Adding a file without an item selected asks to select one first.
+    remove file:
+      desc: The remove button asks, then deletes the selected file.
+    relabel file:
+      desc: Editing a file's label renames the file. A label already used shows an
+        error.
+    media files only:
+      desc: An item only lists its media files.
+  Storyboard:
+    desc: A grid of shot panels saved with the project, each picking a scene and
+      one of its images, with a description.
+    add panel:
+      desc: The add button adds a blank panel and selects it for editing.
+    editor follows the selection:
+      desc: The editor is disabled with no panel selected, and shows the selected
+        panel's scene, image and description.
+    choose scene:
+      desc: The scene list holds the scenes with media. Choosing one lists its images,
+        resets the image, and shows the scene's first image as the thumbnail.
+    choose image:
+      desc: Choosing an image makes it the panel's thumbnail.
+    description:
+      desc: The panel's label is the first line of its description, up to 40 characters,
+        else its scene's name.
+    duplicate panel:
+      desc: The duplicate button inserts a copy after the selected panel.
+    delete panel:
+      desc: The delete button removes the selected panel.
+    missing scene:
+      desc: A panel whose scene folder is gone shows a '(missing)' thumbnail.
+    new scene from image:
+      desc: The button copies a chosen image into a new named scene and picks it for
+        the panel. A name already used shows an error.
+    saved with the project:
+      desc: The panels, in order, are saved in the project and loaded with it.
+  agent_visualisation():
+    desc: Describes the project for an agent's view of the UI, with its file, resolution,
+      playhead, and each track's clips with their timing, transform and flags.
+Image studio:
+  desc: A layer-based image editor modelled on Photoshop, for image files and `.isp`
+    projects. Tools are on the left, their options across the top, the canvas in the
+    middle, and the Color, Layers and History panels on the right. Every edit is one
+    step in the document's history.
+  open in studio:
+    desc: Shown as a file preview, only the canvas shows and it can't be edited.
+      Hovering it shows an 'Open in studio' button that opens the full editor.
+  menus:
+    desc: The menu bar has File, Edit, Image, Layer, Select, Filter and View menus,
+      each item showing its keyboard shortcut. Items that can't apply are disabled,
+      and their shortcuts do nothing.
+  File:
+    new:
+      desc: File > New (Ctrl+N) asks for a width, height and background (white, the
+        background colour or transparent), then starts a document with a Background
+        layer and a fresh history.
+      cancel:
+        desc: Cancelling the dialog keeps the document.
+      unsaved changes:
+        desc: With unsaved changes, New and Open first ask to discard them. Answering
+          No keeps the document.
+      too large:
+        desc: Sizes over 40 megapixels are refused with a message.
+    open:
+      desc: File > Open (Ctrl+O) makes a new document sized to the image, with the
+        image as its Background layer, and fits it in view. SVG files are rendered at
+        their own size, and photos are turned upright from their EXIF orientation.
+      project:
+        desc: Opening an `.isp` project restores its size, layers and their properties.
+      large image:
+        desc: Images over 40 megapixels are downscaled to fit, saying so in the status
+          bar.
+      unreadable file:
+        desc: A file that isn't an image shows an error and keeps the document.
+      cancel:
+        desc: Cancelling the file prompt keeps the document.
+    drop files:
+      desc: Image files dropped on the canvas are added as layers centred on it, as
+        one Place step. A dropped `.isp` project is opened.
+    place:
+      desc: File > Place and Layer > Layer from File add a chosen image as a layer
+        named after the file, centred on the canvas.
+    save project:
+      desc: File > Save (Ctrl+S) writes the `.isp` project the document came from, or
+        asks for a file like Save As. Save As (Shift+Ctrl+S) asks for a file, adding
+        the extension when it's missing. Each layer is saved as a PNG in a folder beside
+        the project, and the status bar says it saved.
+    export:
+      desc: File > Export As writes the visible layers as one image. PNG and WebP keep
+        transparency, JPEG and BMP are flattened on white.
+    cancel save:
+      desc: Cancelling the Save As or Export file prompt writes nothing.
+  Canvas:
+    desc: The canvas shows the composited layers over a checkerboard where they're
+      transparent, redrawing only the area that changed, at most once a frame.
+    zoom:
+      desc: Ctrl++ and Ctrl+- (or Ctrl or Alt + wheel, at the pointer) step through
+        zoom levels from 1% to 3200%, Ctrl+0 fits the document in view and Ctrl+1 shows
+        it at 100%. The status bar shows the zoom with -, + and Fit buttons. Above 100%
+        pixels are shown sharp.
+    fit on resize:
+      desc: Until zoomed by hand, the document stays fitted as the canvas is resized.
+    scroll:
+      desc: The wheel scrolls, Shift + wheel scrolls sideways, and dragging while
+        holding Space, or with the middle button, pans whatever the tool.
+    status bar:
+      desc: The status bar shows the document name and size, the pointer's position
+        in document pixels, and messages such as why a tool can't edit the layer.
+  Tools:
+    desc: The toolbar has a button per tool, with its name and shortcut as a tooltip,
+      and the options bar shows the selected tool's options, kept per tool.
+    shortcuts:
+      desc: Photoshop's keys select the tools (V move, M marquees, L lassos, W magic
+        wand, C crop, I eyedropper, B brush, S clone stamp, E eraser, G gradient and
+        paint bucket, R blur and sharpen, O dodge and burn, T type, U shapes, H hand,
+        Z zoom). Shift+key cycles the tools sharing a key.
+    typing:
+      desc: Shortcuts don't fire while typing in a field, such as a tool option.
+    locked or hidden layer:
+      desc: Tools and commands don't change the pixels of a locked or hidden layer, and
+        the status bar says why.
+    move:
+      desc: The move tool drags the active layer, or with a selection the selected
+        pixels and the selection with them. Arrow keys nudge by 1 pixel, 10 with Shift.
+    marquee:
+      desc: The rectangular and elliptical marquees drag out a selection. Shift during
+        the drag makes it square and Alt draws it from the centre. Feather softens
+        its edge.
+      selection modes:
+        desc: Holding Shift adds to the selection, Alt subtracts from it and both
+          intersect with it, as does the Mode option.
+      click to deselect:
+        desc: A click without a drag deselects.
+      move outline:
+        desc: Dragging inside the selection moves its outline.
+    lasso:
+      desc: The lasso selects the freehand shape dragged.
+    polygonal lasso:
+      desc: The polygonal lasso adds a corner per click and closes on the first corner,
+        a double-click or Enter. Backspace removes the last corner and Escape cancels.
+    magic wand:
+      desc: The magic wand selects the colour clicked, within the tolerance, only
+        connected pixels when Contiguous, sampling the layer or all layers.
+    crop:
+      desc: The crop tool shows a box around the document, resized by its handles,
+        moved by dragging inside it and redrawn by dragging outside it. A ratio keeps
+        its proportions. Enter or the tick crops, extending the canvas where the box
+        goes past it, and Escape or the cross cancels.
+    eyedropper:
+      desc: The eyedropper sets the foreground colour, or with Alt the background
+        colour, from a point or an average, of all layers or the current one. Clicks
+        outside the document are ignored.
+    brush:
+      desc: The brush paints in the foreground colour with size, hardness, opacity and
+        flow, spacing dabs evenly between pointer events. A stroke never exceeds its
+        opacity where it overlaps itself. Pen pressure can set the size and opacity.
+        Alt-click picks a colour.
+    eraser:
+      desc: The eraser clears pixels along its stroke, with the brush's settings.
+    clone stamp:
+      desc: Alt-click sets the clone source, then strokes paint the layer's pixels
+        from the source, at the same offset for every stroke when Aligned.
+      no source:
+        desc: Painting before setting a source says to Alt-click first.
+    blur and sharpen:
+      desc: The blur and sharpen tools blur or sharpen what's brushed over, by the
+        strength set.
+    dodge and burn:
+      desc: The dodge and burn tools lighten or darken the midtones brushed over.
+    paint bucket:
+      desc: The paint bucket fills the colour clicked, within the tolerance, with the
+        foreground colour.
+    gradient:
+      desc: The gradient tool fills along the line dragged, linear or radial, from
+        the foreground to the background colour or to transparent. Shift snaps the
+        angle.
+    type:
+      desc: The type tool types on the canvas where clicked, with the font, size, bold
+        and italic set, in the foreground colour. Ctrl+Enter, the tick or clicking
+        elsewhere puts the text on a new layer named after it, and Escape or the cross
+        discards it.
+    shapes:
+      desc: The rectangle, ellipse and line tools draw a filled or stroked shape in
+        the foreground colour on a new layer. Shift keeps it square or the line at 45
+        degrees, and Alt draws from the centre.
+    hand and zoom:
+      desc: The hand tool drags the view. The zoom tool zooms in on a click, out with
+        Alt, or to the area dragged.
+    brush keys:
+      desc: '[ and ] change the brush size, Shift+[ and Shift+] the hardness, and the
+        number keys the opacity (1 for 10%, 0 for 100%).'
+  Selection:
+    desc: The selection shows as marching ants. Painting, filling, adjustments,
+      filters, clearing, moving and transforming only change the selected pixels.
+    commands:
+      desc: Select > All (Ctrl+A), Deselect (Ctrl+D), Reselect (Shift+Ctrl+D), Inverse
+        (Shift+Ctrl+I), Feather and Load Layer Transparency change the selection, each
+        as a history step.
+  Colours:
+    desc: The toolbar's foreground and background squares open a colour picker, X
+      swaps them and D resets them to black and white.
+    color panel:
+      desc: The Color panel sets the foreground colour with RGB sliders or a hex code.
+        A swatch sets the foreground colour, or the background with Alt.
+    cancel:
+      desc: Cancelling the colour picker keeps the colour.
+  Edit:
+    undo and redo:
+      desc: Edit > Undo (Ctrl+Z) and Redo (Shift+Ctrl+Z) step through the history,
+        labelled with the step, and are disabled when there's nothing to step to.
+      pending tool work:
+        desc: Undo while a tool has work pending, like a moved crop box or an unclosed
+          polygon, cancels that work instead.
+    clipboard:
+      desc: Cut, Copy and Copy Merged put the selected pixels (or the layer) on the
+        clipboard, and Paste adds the clipboard image as a new layer, in place when
+        it was copied here.
+    clear:
+      desc: Delete clears the selected pixels, or deletes the layer when nothing is
+        selected.
+    fill:
+      desc: Alt+Backspace fills the selection, or the layer, with the foreground colour
+        and Ctrl+Backspace with the background colour.
+    free transform:
+      desc: Edit > Free Transform (Ctrl+T) puts handles round the layer's content or
+        the selected pixels. Handles scale (Shift keeps the proportions at corners),
+        dragging inside moves and dragging outside rotates (Shift snaps to 15 degrees).
+        Enter or the tick applies it and Escape or the cross cancels it, returning to
+        the previous tool.
+    transform:
+      desc: Edit > Transform flips or rotates the layer's content, or the selected
+        pixels and the selection, about their centre.
+  Image:
+    adjustments:
+      desc: Image > Adjustments > Brightness/Contrast, Levels, Curves, Hue/Saturation
+        and Color Balance open a dialog previewing the change live on the layer. OK
+        applies it as one step and Cancel restores the layer.
+    invert and desaturate:
+      desc: Invert (Ctrl+I) and Desaturate (Shift+Ctrl+U) apply straight away.
+    image size:
+      desc: Image Size resamples every layer and the selection to a new size, keeping
+        the proportions if chosen.
+    canvas size:
+      desc: Canvas Size changes the document size, keeping the layers anchored where
+        chosen.
+    rotation:
+      desc: Image Rotation turns the whole image 180 or 90 degrees, or flips it.
+    crop to selection:
+      desc: Image > Crop crops the document to the selection's bounds.
+  Filters:
+    desc: Filter > Gaussian Blur, Unsharp Mask and Add Noise preview live like the
+      adjustments, and Blur and Sharpen apply straight away. Last Filter (Ctrl+F)
+      repeats the last filter with the same settings.
+  Layers:
+    desc: The Layers panel lists the layers top first, each with an eye, a thumbnail,
+      its name and a lock. Clicking one makes it the active layer the tools act on.
+    new layer:
+      desc: New Layer (Shift+Ctrl+N), or the + button, adds an empty 'Layer N' above
+        the active layer and selects it.
+    duplicate:
+      desc: Ctrl+J copies the layer as '<name> copy', with the same opacity, blend
+        mode and position, or with a selection copies the selected pixels to a new
+        layer.
+    delete:
+      desc: Delete Layer removes the active layer and selects the one below it.
+      last layer:
+        desc: The only layer can't be deleted, which the status bar says.
+    rename:
+      desc: Double-clicking a layer's name, or Rename Layer, renames it. Cancelling
+        keeps the old name.
+    reorder:
+      desc: Dragging a layer, the arrow buttons and Layer > Arrange move it up or down
+        the stack.
+    visibility:
+      desc: The eye, or Ctrl+comma, hides or shows the layer. Hidden layers are greyed.
+    lock:
+      desc: The lock column, or Ctrl+/, locks the layer against editing.
+    select pixels:
+      desc: Ctrl+clicking a layer selects its non-transparent pixels.
+    merge down:
+      desc: Merge Down (Ctrl+E) merges the layer into the one below, keeping content
+        outside the canvas.
+      bottom layer:
+        desc: The bottom layer can't be merged down.
+    merge visible:
+      desc: Merge Visible merges the visible layers into one, leaving hidden layers
+        as they are.
+    flatten:
+      desc: Flatten Image merges the visible layers onto a white Background layer.
+    opacity:
+      desc: The opacity slider and box set the active layer's opacity, as one step per
+        drag.
+    blend mode:
+      desc: The blend mode list sets how the layer blends with those below it (Normal,
+        Darken, Multiply, Color Burn, Lighten, Screen, Color Dodge, Linear Dodge (Add),
+        Overlay, Soft Light, Hard Light, Difference, Exclusion).
+    context menu:
+      desc: Right-clicking a layer makes it active and shows the Layer menu.
+  History:
+    desc: The History panel lists the steps, newest last. Clicking a step returns the
+      document to it, greying the later steps until a new edit drops them.
+    limit:
+      desc: The last 50 steps are kept, fewer if they hold over 1.5 GB of pixels.
+    new edit clears redo:
+      desc: Making an edit after undoing drops the steps that could be redone.
+  Run Workflow:
+    desc: Layer > Run Workflow runs a chosen workflow on the selected layer's image
+      and replaces the layer with the result, as an undoable edit.
+    choose from library:
+      desc: Choose from library... opens the library to pick a workflow.
+    recent workflows:
+      desc: The submenu also lists the workflows recently run in a studio.
+    locked layer:
+      desc: A locked layer can't be run on, which shows a message.
+    layer deleted:
+      desc: A result for a layer deleted in the meantime is dropped with a message.
+Text studio:
+  desc: A text editor for code and text files, with line numbers, syntax highlighting
+    and find and replace.
+  File:
+    open:
+      desc: File > Open loads a chosen file into the editor.
+      unreadable file:
+        desc: A file that can't be read as text shows an error.
+    save:
+      desc: File > Save writes the file, skipping the write when the file already
+        matches. Without a file it asks for one like Save As.
+    save as:
+      desc: File > Save As writes to a new file, which becomes the open file.
+    autosave:
+      desc: Autosave, on by default, saves every edit to the open file. File > Autosave
+        turns it off.
+    close():
+      desc: File > Close, or the agent tool `close`, asks for the file's tab to close.
+  modified:
+    desc: The first edit marks the file as modified, which pins its tab in the Files
+      page.
+  syntax highlighting:
+    desc: Files are highlighted by the highlighter module matching their extension.
+  status bar:
+    desc: The status bar shows the cursor's line and column, and the length and line
+      count of the selection.
+  Edit menu:
+    desc: The Edit menu has the editor's standard undo, redo, cut, copy, paste and
+      select all actions.
+  View:
+    zoom:
+      desc: View > Zoom In and Zoom Out change the font size, and Reset Zoom sets it
+        back to 10pt.
+    word wrap:
+      desc: View > Word Wrap toggles wrapping long lines.
+    line numbers:
+      desc: View > Toggle Line Numbers shows or hides the line numbers.
+  Find:
+    desc: Search > Find opens the find dialog, filled with the selected text. Find
+      Next and Find Previous select the next match, wrapping round the file.
+    options:
+      desc: Matching can be case sensitive, whole words only, or a regular expression.
+    empty search:
+      desc: Finding with nothing to find does nothing.
+  Replace:
+    desc: Search > Replace shows the replace field and buttons. Replace swaps the
+      selected match and finds the next. The Find dialog hides them.
+    replace all:
+      desc: Replace All replaces every match and says how many it replaced.
+Effects:
+  Greyscale:
+    desc: Converts each frame of an image or video clip to grey.
+  Pitch:
+    desc: Shifts an audio clip's pitch by a number of semitones, 2 by default.
+Operations:
+  Transcribe:
+    desc: The Transcribe operation, for video and audio clips, opens a dialog for
+      each selected clip with a file, to transcribe it with a chosen model into an
+      `.srt` file beside it.
+    cancel:
+      desc: Cancel closes the dialog without transcribing.
+    writes subtitles:
+      desc: Transcribe shows its progress, writes the subtitles, then shows 'Done'
+        and the file's path.
+    long media in chunks:
+      desc: Media is transcribed in five-minute chunks, each one's subtitle times
+        offset by the chunk's start, and the file is rewritten after each chunk.
+    result formats:
+      desc: Plain text, timestamped chunks, segments and text results from the providers
+        all become subtitles.
+    error:
+      desc: A failed transcription shows 'Error:' and the message, and enables the
+        button again.

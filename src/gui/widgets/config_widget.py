@@ -2,10 +2,9 @@ import json
 
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import *
-from PySide6.QtGui import QCursor
 
 from gui.gui_utils.helpers import Attention, find_main, get_selected_pages, save_table_config, find_attribute
-from gui.gui_utils.breadcrumb_widget import BreadcrumbWidget
+from gui.gui_utils.breadcrumb_widget import BreadcrumbWidget, nav_history
 from gui.gui_utils.layouts import CVBoxLayout
 from utils.helpers import convert_to_safe_case, format_llm_tools, set_module_type
 
@@ -21,23 +20,10 @@ class ConfigWidget(QWidget):
         self.schema = []
         self.default_schema = []  # todo clean
         self.conf_namespace = None
-        self.edit_bar = None
         self.user_editable = getattr(parent, 'user_editable', True)
         self.propagate_config = getattr(parent, 'propagate_config', False)
 
-        self.edit_bar_timer = QTimer(self)
-        self.edit_bar_timer.setSingleShot(True)
-        self.edit_bar_timer.timeout.connect(self.edit_bar_delayed_show)
-
     def build_schema(self):
-        schema = getattr(self, 'schema', None)
-        tree = getattr(self, 'tree', None)
-        table = getattr(self, 'table', None)
-        if tree:
-            tree.build_columns_from_schema(schema)
-        elif table:
-            table.build_columns_from_schema(schema)
-
         config_widget = getattr(self, 'config_widget', None)
         if config_widget:
             config_widget.build_schema()
@@ -335,34 +321,6 @@ class ConfigWidget(QWidget):
             widget.setEnabled(True)
             widget.setVisible(True)
 
-    _in_edit_bar_event = False
-
-    def enterEvent(self, event):
-        if self._in_edit_bar_event:
-            return
-        from gui.gui_utils.helpers import find_attribute
-        if find_attribute(self, 'user_editing', False):
-            self._in_edit_bar_event = True
-            try:
-                self.toggle_edit_bar(True)
-            finally:
-                self._in_edit_bar_event = False
-
-    def leaveEvent(self, event):
-        if self._in_edit_bar_event:
-            return
-        self._in_edit_bar_event = True
-        try:
-            widget_under_mouse = QApplication.widgetAt(QCursor.pos())
-            if self.edit_bar and (widget_under_mouse is self.edit_bar or
-                                  self.isAncestorOf(widget_under_mouse)):
-                return
-
-            self.toggle_edit_bar(False)
-            self.show_first_parent_edit_bar()
-        finally:
-            self._in_edit_bar_event = False
-
     def resizeEvent(self, event):
         super().resizeEvent(event)  # Temporarily disabled to break resize loop
         pass
@@ -404,23 +362,11 @@ class ConfigWidget(QWidget):
         main = find_main()
         if main:
             path = get_selected_pages(main.main_pages)
-            # from core.actions.navigate import record_path_change
-            # record_path_change(path)
+            nav_history().record(path)
             sql.execute(
                 "UPDATE settings SET value = ? WHERE `field` = 'page_path'",
                 (json.dumps(path),),
             )
-
-    def get_edit_bar(self):
-        edit_bar = getattr(self, 'edit_bar', None)
-        if not edit_bar:
-            return None
-        page_editor = edit_bar.page_editor
-        if not page_editor:
-            return None
-        if edit_bar.editing_module_id != page_editor.module_id:
-            return None
-        return edit_bar, page_editor
 
     def toggle_widget_edit(self, state):
         if getattr(self, 'user_editable', False) or getattr(self, 'module_id', None):
@@ -449,53 +395,7 @@ class ConfigWidget(QWidget):
         #         self.settings_sidebar.new_page_btn.setVisible(state)
         # if getattr(self, 'new_page_btn', None):
         #     self.new_page_btn.setVisible(state)
-        # if getattr(self, 'adding_field', None):
-        #     self.adding_field.setVisible(state)
-        # from gui.temp import OptionsButton
-        # for btn in self.findChildren(OptionsButton):
-        #     btn.setVisible(state)
 
-    def toggle_edit_bar(self, state):
-        self.edit_bar_timer.stop()
-        if state:
-            from gui.gui_utils.helpers import find_attribute
-            user_editing = find_attribute(self, 'user_editing', False)
-            user_editable = find_attribute(self, 'user_editable', False)
-            if not user_editing or not user_editable:
-                return
-            if not self.edit_bar:
-                from gui.gui_utils.edit_bar import EditBar
-                self.edit_bar = EditBar(self)
-            self.edit_bar_timer.start(500)
-        else:
-            if self.edit_bar:
-                self.edit_bar.hide()
-
-    def edit_bar_delayed_show(self):
-        if self.edit_bar:
-            self.edit_bar.show()
-        self.hide_parent_edit_bars()
-
-    def hide_parent_edit_bars(self):
-        parent = self.parent
-        while parent:
-            edit_bar = getattr(parent, 'edit_bar', None)
-            if edit_bar:
-                edit_bar.hide()
-            parent = getattr(parent, 'parent', None)
-
-    def show_first_parent_edit_bar(self):
-        from gui.gui_utils.helpers import find_attribute
-        if not find_attribute(self, 'user_editing', False):
-            return
-        parent = self.parent
-        while parent:
-            edit_bar = getattr(parent, 'edit_bar', None)
-            if edit_bar:
-                edit_bar.show()
-                break
-            parent = getattr(parent, 'parent', None)
-    
     def closeEvent(self, event):
         """Clean up database connections on close"""
         if hasattr(self, 'db_connector'):

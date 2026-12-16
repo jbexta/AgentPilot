@@ -2,7 +2,7 @@ from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QWidget
 
 from gui.fields.combo import BaseCombo
-from gui.gui_utils.helpers import find_workflow_widget, find_attribute, get_member_settings_class
+from gui.gui_utils.helpers import find_workflow_widget, find_attribute
 from gui.gui_utils.layouts import CVBoxLayout
 from gui import system
 from utils.helpers import block_signals
@@ -10,6 +10,8 @@ from utils.helpers import block_signals
 
 class InputTargetComboBox(QWidget):
     currentIndexChanged = Signal(int)
+    option_schema = []
+
     def __init__(self, parent, **kwargs):
         super().__init__(parent)
         self.parent = parent

@@ -44,7 +44,7 @@
     "Effort": "Esforço",
     "Max budget": "Orçamento máximo",
     "Stop the turn once it costs this many USD.": "Parar o turno quando custar esta quantia em USD.",
-    "Force subscription login": "Forçar login por assinatura",
+    "Use subscription login": "Forçar login por assinatura",
     "Ignore API keys and bill your own Claude subscription login instead.": "Ignorar as chaves de API e cobrar na sua própria assinatura do Claude.",
     "Verbatim prompts": "Prompts literais",
     "Send prompts as written: no @path file expansion or slash commands.": "Enviar os prompts como foram escritos: sem expansão de arquivos @caminho nem comandos de barra.",

@@ -1,4 +1,4 @@
-from PySide6.QtWidgets import QMessageBox
+from PySide6.QtWidgets import QMessageBox, QWidget
 from typing_extensions import override
 
 from gui.gui_utils.helpers import record_page_load_error
@@ -30,7 +30,7 @@ class Page_Settings(ConfigPages):
         system.manager.config.load()
 
     @override
-    def build_schema(self):
+    def build_schema(self, reloaded=()):
         pinned_pages: list = sql.get_scalar(
             "SELECT `value` FROM settings WHERE `field` = 'pinned_pages';",
             load_json=True
@@ -55,7 +55,8 @@ class Page_Settings(ConfigPages):
         for module_id, module_name, page_class in page_definitions:
             try:
                 existing_page = self.pages.get(module_name, None)
-                if existing_page and type(existing_page) is page_class:
+                if existing_page and type(existing_page) is page_class and not (reloaded and any(
+                    type(w).__module__ in reloaded for w in existing_page.findChildren(QWidget))):
                     new_pages[module_name] = existing_page
                     continue
 

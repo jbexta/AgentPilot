@@ -3,7 +3,6 @@ import asyncio
 import inspect
 import logging
 from types import MappingProxyType
-from typing import Any, Dict, Mapping, Protocol, Type
 
 logger = logging.getLogger(__name__)
 
@@ -14,6 +13,11 @@ class DaemonManager:
         self._daemon_classes = {}
         self._instances = {}
         self._tasks = {}
+
+    def take_over(self, old):
+        """Keep tracking the daemons the instance rebuilt from started."""
+        self._instances = old._instances
+        self._tasks = old._tasks
 
     def load(self) -> None:
         """Discover available daemon classes from the `Daemons` directory."""

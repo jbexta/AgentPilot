@@ -1,22 +1,18 @@
 import asyncio
-import json
 # import re
 
 import keyring
-import requests
-from PySide6.QtCore import Signal
-from PySide6.QtGui import Qt
-from PySide6.QtWidgets import QHBoxLayout, QLineEdit
-from keyring.errors import PasswordDeleteError
+from zoneinfo import available_timezones
 
 # from gui.widgets.config_async_widget import ConfigAsyncWidget
 from gui.widgets.config_fields import ConfigFields
 from gui.widgets.config_joined import ConfigJoined
 from gui.widgets.config_pages import ConfigPages
-from utils.helpers import display_message, get_languages, set_module_type  # , clone_specific_subdirectory
+from gui.widgets.config_tabs import ConfigTabs
+from utils.helpers import get_languages, LANGUAGE_FLAGS  # , clone_specific_subdirectory
 from gui.gui_utils.helpers import find_main, retranslate
 from plugins.projects.gui.widgets.github_account import GitHubAccount
-from utils.reset import reset_application, create_blank_db, bootstrap_modules, bootstrap_entities, run_bake_block_maps, scrape_models
+from utils.reset import reset_application, create_blank_db, bootstrap_modules, bootstrap_entities, scrape_models, reset_tos
 
 # import subprocess
 # import os
@@ -31,10 +27,154 @@ class Page_System_Settings(ConfigJoined):
         # self.main = parent.main
         self.conf_namespace = 'system'
         self.propagate_config = True
+        self.buttons = self.Page_System_Buttons(parent=self)
         self.widgets = [
             # self.Page_System_Login(parent=self),
             self.Page_System_Fields(parent=self),
+            self.Page_System_Tabs(parent=self),
+            self.buttons,
             GitHubAccount(parent=self),
+        ]
+
+    class Page_System_Tabs(ConfigTabs):
+        stretch = 1
+
+        def __init__(self, parent):
+            super().__init__(parent=parent)
+            self.pages = {
+                name: ConfigFields(
+                    parent=self,
+                    conf_namespace='system',
+                    auto_label_width=True,
+                    schema=schema,
+                )
+                for name, schema in (
+                    ('Workflows', self.workflows_schema),
+                    ('Tasks', self.tasks_schema),
+                    ('Projects', self.projects_schema),
+                )
+            }
+
+        workflows_schema = [
+            {
+                'text': 'Resume chats on startup',
+                'type': bool,
+                'default': True,
+                'tooltip': 'Continue the chats that were running when the app was restarted or closed.',
+            },
+            {
+                'text': 'Auto speed',
+                'type': bool,
+                'default': True,
+                'tooltip': 'Slow agents with plan limits, like Claude Code, down so their usage lasts until each limit resets.',
+            },
+            {
+                'text': 'Auto-run tools',
+                'type': int,
+                'minimum': 0,
+                'maximum': 30,
+                'step': 1,
+                'default': 5,
+                'tooltip': 'This will be deprecated and replaced by a permission system. It doesn\'t apply to harnesses like Claude Code or Codex.',
+                'has_toggle': True,
+            },
+            {
+                'text': 'Auto-run code',
+                'type': int,
+                'minimum': 0,
+                'maximum': 30,
+                'step': 1,
+                'default': 5,
+                'tooltip': 'Auto-run code messages (where role = code)',
+                'has_toggle': True,
+            },
+            {
+                'text': 'Default chat model',
+                'type': 'model',
+                'popup_params': True,
+                'model_kind': 'CHAT',
+                'default': 'mistral/mistral-large-latest',
+            },
+            {
+                'text': 'Default voice model',
+                'type': 'model',
+                'popup_params': True,
+                'model_kind': 'AUDIO',
+                'default': '',
+            },
+            {
+                'text': 'Default image model',
+                'type': 'model',
+                'popup_params': True,
+                'model_kind': 'IMAGE',
+                'default': '',
+            },
+            {
+                'text': 'Default video model',
+                'type': 'model',
+                'popup_params': True,
+                'model_kind': 'VIDEO',
+                'default': '',
+            },
+            {
+                'text': 'Default audio model',
+                'type': 'model',
+                'popup_params': True,
+                'model_kind': 'AUDIO',
+                'default': '',
+            },
+            {
+                'text': 'Auto title',
+                'key': 'auto_title_model',
+                'type': 'model',
+                'popup_params': True,
+                'model_kind': 'CHAT',
+                'has_toggle': True,
+                'default': 'mistral/mistral-large-latest',
+            },
+            {
+                'text': 'Auto-title prompt',
+                'type': str,
+                'default': 'Generate a brief and concise title for a chat that begins with the following message:\n\n{user_msg}',
+                'num_lines': 5,
+                'label_position': 'top',
+                'stretch_x': True,
+                'stretch_y': True,
+                'visibility_predicate': lambda self: self.auto_title_model_tgl.isChecked(),
+            },
+        ]
+        tasks_schema = [
+            {
+                'text': 'Default task entity',
+                'type': 'entity',
+                'default': '',
+            },
+            {
+                'text': 'Task template',
+                'type': str,
+                'default': '',
+                'num_lines': 5,
+                'label_position': 'top',
+                'stretch_x': True,
+                'stretch_y': True,
+                'wrap_text': True,
+                'tooltip': 'How the task is given to the agent. `{{ task }}` is the description and `{{ task_id }}` its id, blocks can be used too.',
+            },
+        ]
+        projects_schema = [
+            {
+                'text': 'Default project directory',
+                'type': 'file_picker',
+                'mode': 'directory',
+                'default': '',
+                'placeholder': 'Application directory, or its parent when running from source',
+                'stretch_x': True,
+            },
+            {
+                'text': 'Default project entity',
+                'type': 'entity',
+                'default': '',
+            },
         ]
 
     # class Page_System_Login(ConfigAsyncWidget):
@@ -168,12 +308,15 @@ class Page_System_Settings(ConfigJoined):
                 {
                     'text': 'Language',
                     'type': get_languages(),
+                    'item_icons': LANGUAGE_FLAGS,
                     'default': 'English',
                 },
                 {
-                    'text': 'Dev mode',
-                    'type': bool,
-                    'default': False,
+                    'text': 'Time zone',
+                    'key': 'timezone',
+                    'type': ('Local', *sorted(available_timezones())),
+                    'default': 'Local',
+                    'tooltip': 'Local follows this computer. Task times are displayed in this zone and stored in UTC.',
                 },
                 # {
                 #     'text': 'Backup database',
@@ -192,154 +335,89 @@ class Page_System_Settings(ConfigJoined):
                     'default': True,
                 },
                 {
-                    'text': 'Resume chats on startup',
-                    'type': bool,
-                    'default': True,
-                    'tooltip': 'Continue the chats that were running when the app was restarted or closed.',
-                },
-                {
                     'text': 'Allow importing db modules',
                     'type': bool,
                     'default': False,
                 },
+                # {
+                #     'text': 'Auto-bake',
+                #     'type': bool,
+                #     'tooltip': 'Automatically bake changes to source code when modified. This only applies for items that are already baked. New modules are always baked when running from source.',
+                #     'default': True,
+                # },
                 {
-                    'text': 'Auto-bake',
+                    'text': 'Dev mode',
                     'type': bool,
-                    'tooltip': 'Automatically bake changes to source code when modified. This only applies for items that are already baked.',
-                    'default': True,
-                },
-                {
-                    'text': 'Auto-run tools',
-                    'type': int,
-                    'minimum': 0,
-                    'maximum': 30,
-                    'step': 1,
-                    'default': 5,
-                    'has_toggle': True,
-                },
-                {
-                    'text': 'Auto-run code',
-                    'type': int,
-                    'minimum': 0,
-                    'maximum': 30,
-                    'step': 1,
-                    'default': 5,
-                    'tooltip': 'Auto-run code messages (where role = code)',
-                    'has_toggle': True,
+                    'default': False,
                 },
                 {
                     'text': 'Voice input method',
                     'type': ('None',),
                     'default': 'None',
                 },
-                {
-                    'text': 'Default chat model',
-                    'type': 'model',
-                    'popup_params': True,
-                    'model_kind': 'CHAT',
-                    'default': 'mistral/mistral-large-latest',
-                },
-                {
-                    'text': 'Default voice model',
-                    'type': 'model',
-                    'popup_params': True,
-                    'model_kind': 'AUDIO',
-                    'default': '',
-                },
-                {
-                    'text': 'Default image model',
-                    'type': 'model',
-                    'popup_params': True,
-                    'model_kind': 'IMAGE',
-                    'default': '',
-                },
-                {
-                    'text': 'Default video model',
-                    'type': 'model',
-                    'popup_params': True,
-                    'model_kind': 'VIDEO',
-                    'default': '',
-                },
-                {
-                    'text': 'Default audio model',
-                    'type': 'model',
-                    'popup_params': True,
-                    'model_kind': 'AUDIO',
-                    'default': '',
-                },
-                {
-                    'text': 'Auto title',
-                    'key': 'auto_title_model',
-                    'type': 'model',
-                    'popup_params': True,
-                    'model_kind': 'CHAT',
-                    'has_toggle': True,
-                    'default': 'mistral/mistral-large-latest',
-                },
-                {
-                    'text': 'Auto-title prompt',
-                    'type': str,
-                    'default': 'Generate a brief and concise title for a chat that begins with the following message:\n\n{user_msg}',
-                    'num_lines': 5,
-                    'label_position': 'top',
-                    'stretch_x': True,
-                    'visibility_predicate': lambda self: self.auto_title_model_tgl.isChecked(),
-                },
-                {
-                    'text': 'Default project directory',
-                    'type': 'file_picker',
-                    'mode': 'directory',
-                    'default': '{app_dir}/projects',
-                    'stretch_x': True,
-                },
-                {
-                    'text': 'Default project entity',
-                    'type': 'entity',
-                    'default': '',
-                },
-                {
-                    'text': 'Default task entity',
-                    'type': 'entity',
-                    'default': '',
-                },
-                {
-                    'text': 'Task template',
-                    'type': str,
-                    'default': '',
-                    'num_lines': 5,
-                    'label_position': 'top',
-                    'stretch_x': True,
-                    'wrap_text': True,
-                    'tooltip': 'How the task is given to the agent. `{{ task }}` is the description and `{{ task_id }}` its id, blocks can be used too.',
-                },
+            ]
+
+        def after_init(self):
+            try:
+                self.dev_mode_wgt.stateChanged.connect(lambda state: self.toggle_dev_mode(state))
+                self.always_on_top_wgt.stateChanged.connect(self.main.toggle_always_on_top)
+                self.language_wgt.currentIndexChanged.connect(
+                    lambda: retranslate(self.language_wgt.get_value()))
+            except Exception as e:
+                pass
+
+        def load(self):
+            super().load()
+            self.parent.buttons.setVisible(self.dev_mode_wgt.isChecked())
+
+        def toggle_dev_mode(self, state=None):
+            # pass
+            if state is None and hasattr(self, 'dev_mode_wgt'):
+                state = self.dev_mode_wgt.isChecked()
+
+            self.main.page_chat.workflow_settings.header_widget.widgets[1].btn_info.setVisible(state)
+            self.parent.buttons.setVisible(state)
+
+            for config_pages in self.main.findChildren(ConfigPages):
+                for page_name, page in config_pages.pages.items():
+                    page_is_dev_mode = getattr(page, 'IS_DEV_MODE', False)
+                    if not page_is_dev_mode:
+                        continue
+                    config_pages.settings_sidebar.page_buttons[page_name].setVisible(state)
+
+            # self.main.apply_stylesheet()
+
+    class Page_System_Buttons(ConfigFields):
+        def __init__(self, parent):
+            super().__init__(parent=parent)
+            self.main = find_main()
+            self.schema = [
                 *self.button_row(
                     {'text': 'Reset Application', 'key': 'reset_app',
                      'target': reset_application},
                     {'text': 'Bootstrap baked Modules', 'key': 'bootstrap_modules',
                      'target': bootstrap_modules},
+                    {'text': 'Create blank DB', 'key': 'create_blank_db',
+                     'target': create_blank_db},
                 ),
                 *self.button_row(
                     {'text': 'Restart Application', 'key': 'restart_app',
                      'target': lambda: self.main.main_pages.restart_app()},
                     {'text': 'Bootstrap baked Entities', 'key': 'bootstrap_entities',
                      'target': bootstrap_entities},
+                    {'text': 'Scrape new models', 'key': 'scrape_models',
+                     'target': lambda: asyncio.ensure_future(scrape_models())},
                 ),
                 # *self.button_row({'text': 'Scrape AutoGPT', 'key': 'scrape_agpt',
                 #                   'target': self.scrape_autogpt}),
                 *self.button_row(
-                    {'text': 'Create blank DB', 'key': 'create_blank_db',
-                     'target': create_blank_db},
-                    {'text': 'Scrape new models', 'key': 'scrape_models',
-                     'target': lambda: asyncio.ensure_future(scrape_models())},
-                ),
-                *self.button_row(
-                    {'text': 'Bake Docs', 'key': 'bake_docs',
-                     'target': self.on_bake_docs},
                     {'text': 'Run Demo', 'key': 'run_demo',
                      'target': lambda: self.main.run_demo()},
+                    {'text': 'Run Tests', 'key': 'run_tests',
+                     'target': lambda: self.main.run_tests()},
+                    {'text': 'Reset TOS', 'key': 'reset_tos',
+                     'target': reset_tos},
                 ),
-                *self.button_row({'text': 'Run Tests', 'key': 'run_tests',
-                                  'target': lambda: self.main.run_tests()}),
             ]
 
         @staticmethod
@@ -355,57 +433,9 @@ class Page_System_Settings(ConfigJoined):
             ]
 
         def after_init(self):
-            try:
-                self.dev_mode_wgt.stateChanged.connect(lambda state: self.toggle_dev_mode(state))
-                self.always_on_top_wgt.stateChanged.connect(self.main.toggle_always_on_top)
-                self.language_wgt.currentIndexChanged.connect(
-                    lambda: retranslate(self.main, self.language_wgt.get_value()))
-
-                for key in (
-                    'reset_app', 'bootstrap_modules', 'restart_app',
-                    'bootstrap_entities', 'create_blank_db', 'scrape_models',
-                    'bake_docs', 'run_demo', 'run_tests',
-                ):
-                    getattr(self, f'{key}_wgt').setProperty('class', 'dialog-button')
-            except Exception as e:
-                pass
-
-        def toggle_dev_mode(self, state=None):
-            # pass
-            if state is None and hasattr(self, 'dev_mode_wgt'):
-                state = self.dev_mode_wgt.isChecked()
-
-            self.main.page_chat.workflow_settings.header_widget.widgets[1].btn_info.setVisible(state)
-            self.reset_app_wgt.setVisible(state)
-            self.restart_app_wgt.setVisible(state)
-            self.create_blank_db_wgt.setVisible(state)
-            self.scrape_models_wgt.setVisible(state)
-            self.bake_docs_wgt.setVisible(state)
-            self.run_demo_wgt.setVisible(state)
-            self.run_tests_wgt.setVisible(state)
-
-            for config_pages in self.main.findChildren(ConfigPages):
-                for page_name, page in config_pages.pages.items():
-                    page_is_dev_mode = getattr(page, 'IS_DEV_MODE', False)
-                    if not page_is_dev_mode:
-                        continue
-                    config_pages.settings_sidebar.page_buttons[page_name].setVisible(state)
-
-            # self.main.apply_stylesheet()
-
-        def on_bake_docs(self):
-            from utils import sql
-
-            row = sql.get_results(
-                "SELECT config FROM projects WHERE json_extract(config, '$._PROJECT_TYPE') = 'application' LIMIT 1",
-                return_type='tuple',
-            )
-            if not row:
-                display_message('No application project found.')
-                return
-
-            config = json.loads(row[0])
-            run_bake_block_maps(config, self.bake_docs_wgt)
+            for param in self.schema:
+                if param.get('type') == 'button':
+                    getattr(self, f"{param['key']}_wgt").setProperty('class', 'dialog-button')
 
         # def scrape_autogpt(self):
         #     # dialog to confirm scraping

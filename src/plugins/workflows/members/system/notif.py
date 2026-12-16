@@ -1,5 +1,3 @@
-from typing import Dict, Any
-
 from plugins.workflows.members import Member
 from utils.helpers import set_module_type
 
@@ -19,11 +17,7 @@ class Notif(Member):
             },
         }
 
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
-        self.receivable_function = None
-
-    async def run(self):
+    async def receive(self):
         self.main.notification_manager.show_notification(
             message=self.config.get('text', ''), 
             icon=self.config.get('icon', 'Information'),
@@ -44,5 +38,6 @@ class Notif(Member):
         #     title=self.config.get('title', ''), 
         #     color=color
         # )
-        self.workflow.save_message('sys', f"Shown notification: {self.config.get('text', '')}", self.full_member_id())
-        yield 'SYS', 'SKIP'  # todo not needed anymore
+        content = f"Shown notification: {self.config.get('text', '')}"
+        yield 'sys', content
+        self.save_output('sys', content)

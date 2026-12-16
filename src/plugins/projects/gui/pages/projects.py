@@ -1,20 +1,18 @@
 import asyncio
 import os
 import shutil
+import sys
 
 import qasync
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QCheckBox, QMessageBox
 from gui.widgets.config_db_tree import ConfigDBTree
-from gui.gui_utils.helpers import get_project_type_class, get_selected_pages, set_selected_pages
+from gui.gui_utils.helpers import get_project_type_class
 from utils.filesystem import get_application_path
 from utils.helpers import display_message, mark_primary_buttons
 from utils.sql import define_table
 from plugins.projects.gui.project_types.general import GeneralProject
 from plugins.projects.utils.new_project_dialog import NewProjectDialog
-
-define_table('project_collections')
-define_table('project_collection_items', relations=['collection_id'])
 
 
 class Page_Projects(ConfigDBTree):
@@ -32,9 +30,18 @@ class Page_Projects(ConfigDBTree):
                     id,
                     -- COALESCE(json_extract(config, '$.cwd'), '') as cwd,
                     config,
-                    folder_id
+                    folder_id,
+                    parent_id
                 FROM projects
-                ORDER BY pinned DESC, ordr, name COLLATE NOCASE""",
+                LEFT JOIN (
+                    SELECT COALESCE(t.kind, c.kind) AS kind, MAX(m.id) AS last_msg_id
+                    FROM contexts c
+                    JOIN contexts_messages m ON m.context_id = c.id
+                    LEFT JOIN tasks t ON t.id = substr(c.kind, 6)
+                    WHERE c.kind LIKE 'PROJECT:%' OR c.kind LIKE 'TASK:%'
+                    GROUP BY 1
+                ) activity ON activity.kind = 'PROJECT:' || projects.id
+                ORDER BY name = 'Agent Pilot' DESC, pinned DESC, last_msg_id DESC, name COLLATE NOCASE""",
             schema=[
                 {
                     'text': 'Name',
@@ -59,6 +66,7 @@ class Page_Projects(ConfigDBTree):
             folder_config_widget=self.Folder_Config_Widget(parent=self),
             tree_header_hidden=True,
             readonly=True,
+            support_item_nesting=True,
             searchable=True,
             filterable=True,
             notify_unread=True,
@@ -68,16 +76,17 @@ class Page_Projects(ConfigDBTree):
 
     def context_rows(self, context_ids):
         """A project's chats have the kind `PROJECT:<id>`, its tasks' chats
-        `TASK:<task id>` of a task with the kind `PROJECT:<id>:<type>`, and
+        `TASK:<task id>` of a task with the kind `PROJECT:<id>`, and
         its plans' chats are stored on a plan with the kind `PROJECT:<id>`."""
         if not context_ids:
             return []
         placeholders = ','.join('?' * len(context_ids))
         rows = self.db_connector.get_results(f"""
-            SELECT c.id, COALESCE(t.kind, p.kind, c.kind)
+            SELECT c.id, COALESCE(t.kind, c.kind)
+            -- SELECT c.id, COALESCE(t.kind, p.kind, c.kind)
             FROM contexts c
             LEFT JOIN tasks t ON c.kind = 'TASK:' || t.id
-            LEFT JOIN plans p ON json_extract(p.config, '$.chat_context_id') = c.id
+            -- LEFT JOIN plans p ON json_extract(p.config, '$.chat_context_id') = c.id
             WHERE c.id IN ({placeholders})""", tuple(context_ids))
         pairs = []
         for context_id, kind in rows:
@@ -92,12 +101,11 @@ class Page_Projects(ConfigDBTree):
 
     def add_item(self, *, parent_id=None):
         from gui import system
+        app_dir = get_application_path()
         projects_dir = system.manager.config.get(
             'system.default_project_directory',
-        ) or '{app_dir}/projects'
-        projects_dir = projects_dir.replace(
-            '{app_dir}', get_application_path(),
-        )
+        ) or (app_dir if getattr(sys, 'frozen', False) else os.path.dirname(app_dir))
+        projects_dir = projects_dir.replace('{app_dir}', app_dir)
         project_types = [
             name for name, _ in system.manager.modules.get_modules_in_folder(
                 module_type='Project_types', fetch_keys=('name', 'class'),
@@ -210,7 +218,7 @@ class Page_Projects(ConfigDBTree):
             )
             project_type_class = GeneralProject
 
-        is_same = isinstance(self.config_widget, project_type_class)
+        is_same = type(self.config_widget) is project_type_class
         if not is_same:
             if self.config_widget is not None:
                 self.config_layout.removeWidget(self.config_widget)
@@ -237,5 +245,5 @@ class Page_Projects(ConfigDBTree):
         project_type_class = get_project_type_class(project_type)
         if not project_type_class:
             project_type_class = GeneralProject
-        if not isinstance(self.config_widget, project_type_class):
+        if type(self.config_widget) is not project_type_class:
             self.on_item_selected()

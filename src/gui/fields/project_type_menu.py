@@ -8,14 +8,17 @@ from gui.gui_utils.icon_button import IconButton
 
 
 class ProjectTypeMenu(IconButton):  # todo dedupe
+    option_schema = []
+
     def __init__(self, parent, **kwargs):
         super().__init__(
             parent=parent,
             icon_path=':/resources/icon-refresh.png',
             size=24,
         )
+        self.setProperty('class', 'plain-button')
         self.current_value = None
-        self.menu = QMenu(self)
+        self.menu = None
         self.clicked.connect(self.show_menu)
 
     def select_item(self, value):
@@ -50,8 +53,17 @@ class ProjectTypeMenu(IconButton):  # todo dedupe
         if hasattr(self, 'save_config'):
             self.save_config()
 
+    def new_project_type(self):
+        from gui.gui_utils.helpers import find_main
+        from plugins.projects.utils.new_project_type_dialog import (
+            NewProjectTypeDialog,
+        )
+        NewProjectTypeDialog(find_main()).show()
+
     def show_menu(self):
         """Show the dropdown menu"""
+        if self.menu is None:
+            self.menu = QMenu(self)
         # clear the menu
         self.menu.clear()
 
@@ -93,6 +105,9 @@ class ProjectTypeMenu(IconButton):  # todo dedupe
         # set_kind = next((kind_folder for name, kind_folder in module_type_modules if name == value), None)
 
         # for module_name, module_class, baked, kind_folder in module_type_modules:
+
+        self.menu.addSeparator()
+        self.menu.addAction('< NEW >', self.new_project_type)
 
         button_rect = self.rect()
         menu_pos = self.mapToGlobal(button_rect.bottomLeft())

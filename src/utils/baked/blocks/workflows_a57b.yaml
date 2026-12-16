@@ -17,29 +17,60 @@ config:
         # Workflow Engine Overview
 
         The Workflow Engine provides a graph-based execution environment for designing infinitely nestable, AI-driven workflows.
-        The underlying engine handles state management, dependency resolution, message persistence, and asynchronous execution—all while supporting real-time interaction and branching contexts.
+        The underlying engine handles state management, dependency resolution, message persistence, and asynchronous execution—while supporting real-time interaction and branching contexts.
 
-        Built-in member types:
-        - **Conversation:** User, Agent (an LLM), Live Agent (a live voice conversation), Claude Code, Contact.
-        - **Blocks:** Text, Prompt (a single LLM call), Code.
-        - **Flow:** Iterator, Probability (continues or stops at random).
-        - **Media:** Image, Audio, Video.
-        - **System:** Query (SQL), Set Variable, Wait, Notification.
-        - **Workflow:** a nested workflow.
+        ## Members
+        Member types by category, as grouped in the add-member menu, plus `Workflow` (see below):
+        {% for category, entries in system.modules.type_controllers["members"].items() | selectattr('1.5') | groupby('1.5') %}
+        - **{{ category | capitalize }}**: {{ entries | sort(attribute='0') | map(attribute='0') | map('replace', '_', ' ') | map('title') | join(', ') }}{% endfor %}
 
-        Some Text fields - such as System Message's or a Text member- can be a template.
+        Each member type is a `Members` module in a category folder, either under `src/plugins/workflows/members/<category>` or under `members/<category>` in another plugin.
+        The folder name sets its category in the add-member menu, and the file name sets its `_TYPE`.
+
+        ```python
+        from plugins.workflows.members import Member
+        from utils.helpers import set_module_type
+
+
+        @set_module_type(module_type='Members', settings='my_member_settings')
+        class MyMember(Member):
+            default_name = 'My Member'
+            default_avatar = ':/resources/icon-blocks.png'
+            workflow_insert_mode = 'single'
+
+            @property
+            def INPUTS(self):
+                return {'CONFIG': {'text': str}}
+
+            async def receive(self):
+                content = await self.format_config_value('text')
+                yield 'block', content
+                self.save_output('block', content)
+        ```
+
+        - `receive()` yields `(role, content)` chunks, and `save_output()` keeps the output in the history. The base `run()` calls `receive()`, stops when the workflow is stopped and saves errors to the chat, so don't override `run()`.
+        - `workflow_insert_mode`: `'single'` adds it straight from the menu, `'list'` picks a saved item first. Without it, or without a category folder, the type isn't in the menu.
+        - `INPUTS` lists what an incoming connection can target, by its top-level keys like `CONFIG`. It's read from an instance created without arguments, so it can't depend on the workflow.
+        - `settings` names the Widgets module that edits `self.config` (see `widgets/wait_settings.py`).
+
+        ### Templatable Fields
+        Templates can be used throughout many text fields across the members, such as system messages or text members etc.
         {% raw %}
-        - `{{ my_block }}` — inserts a block's output. Dashes and spaces in block names become underscores.
-        - `{{ my_block(topic='foo') }}` — runs a block with parameters. Always write them as `name='value'`.
-        - `{{ assistant_2 }}` — the output of another member in the workflow, named after the member's name and id.
-        - `{{ topic }}` — a param of the current workflow can also be used in the template.
+        - `{{ my_block }}` — Inserts a block's output. Dashes and spaces in block names become underscores.
+        - `{{ my_block(topic='foo') }}` — Runs a block with parameters. Pass keyword arguments, or bare variable names, which become `topic=topic`.
+        - `{{ assistant_2 }}` — The latest output of another member in the same workflow, named after the member's name and id, or its `output_placeholder` if it has one.
+        - `{{ topic }}` — A param of the current workflow, or a global variable saved by a Set Variable member.
 
-        Put a heading before a block, like `## {{ my_block }}`, to nest the block's own headings under it.
+        Put a heading before a block, like `## {{ my_block }}`, to shift the block's own headings so its first one becomes `##`. A block without headings gets the `##` on its first line.
         {% endraw %}
 
-        ## Workflow Member (`src/core/members/workflow.py`)
 
-        The `Workflow` class is itself a `Member`. This implements the **Composite Pattern**, meaning a Workflow can contain other Members, including other Workflows (Nested Workflows).
+        ## Workflow Member (`src/plugins/workflows/members/workflow.py`)
+
+        A `Workflow` has a collection of members joined by connections that pass output from one member to the next.
+        This `Workflow` object is *itself* a member type, and can be nested inside other `Workflow`'s to any depth.
+        Every chat, block, task etc opens as a root `Workflow`, built from its saved config.
+        Even a chat with one agent is a `Workflow` with two members, a `User` and an `Agent`.
 
         ### Key Responsibilities:
         1.  **Context Management:**
@@ -48,22 +79,36 @@ config:
         2.  **Member Orchestration:**
             *   Dynamically instantiates child members based on the configuration (`load_members`).
             *   maintains a registry `self.members` mapping IDs to instances.
-        3.  **Recursive Input Resolution:**
+        3.  **Execution:**
+            *   Hands its run loop to a `Behavior` module (`DefaultBehavior` by default), keeping the execution logic separate from the member graph.
+            *   Runs as a single member when nested, so a parent workflow treats it like any other member.
+        4.  **Message Persistence:**
+            *   Provides `save_message()` so members can write their output to the context's history, keyed by `full_member_id()`.
+        5.  **Template Resolution:**
+            *   Exposes its params and its members' outputs to templated fields, so `{{ topic }}` or `{{ assistant_2 }}` resolve within the current workflow.
 
         ### Configuration & State
-        The workflow state is persisted in the `contexts` table. When loaded, it merges the stored JSON configuration with runtime settings:
-        *   **`autorun`**: Whether the workflow executes immediately upon receiving input.
-        *   **`members`**: A list of member configurations and their X/Y coordinates.
-        *   **`inputs`**: Definitions of connections (edges) between members.
+        The workflow state is persisted in the `contexts` table. A config that isn't a workflow, like a single agent, is wrapped into one when loaded. Its keys:
+        *   **`members`**: A list of members, each with its `id`, `linked_id`, `loc_x`, `loc_y`, `width`, `height` and `config`.
+        *   **`inputs`**: Connections between members, each with its `source_member_id`, `target_member_id` and `config` (e.g. `looper`, `max_loops`, `conditional`, `condition`, `branch`, `mappings.data`).
+        *   **`params`**: The workflow's parameters, which its templated fields can use.
+        *   **`options.autorun`**: Whether the workflow executes immediately without the user stepping through it.
 
-        ## Message System (`src/utils/messages.py`)
+        The `Behavior` that runs it is the Behaviors module named after its members' shared `group_key`, or `DefaultBehavior` if they don't share one.
+
+        At runtime, the workflow also tracks:
+        *   **`leaf_id`**: The latest message in the current branch, which `MessageHistory` traces back from.
+        *   **`turn_output`**: Each member's output for the current turn, used to decide which members can run next.
+        *   **`last_output`**: Each member's most recent output, cleared along with `turn_output` when a loop triggers.
+
+        ## Message System (`src/plugins/workflows/utils/messages.py`)
 
         The application uses a database-backed message history that supports branching conversations.
 
         ### `MessageHistory`
         This class abstracts the complexity of SQL recursive queries to present a given branch of the chat history.
 
-        *   **Branching:** It uses Recursive Common Table Expressions (CTEs) to traverse the `contexts` table (`parent_id` relationships) to construct the conversation thread leading to the current `leaf_id`.
+        *   **Branching:** It uses Recursive Common Table Expressions (CTEs) over the `contexts` table (`parent_id` and `branch_msg_id`) to find the current `leaf_id` and the branch leading to it, and reads that branch's messages from the `contexts_messages` table.
         *   **Context Filtering:**
             *   `get_llm_messages(calling_member_id)`: Prepares messages specifically for AI ingestion. It handles:
                 *   Role filtering (User, Assistant, System, Tool).
@@ -77,9 +122,10 @@ config:
         Represents a discrete unit of communication. It tracks:
         *   `role`: (user, assistant, system, tool, etc.)
         *   `content`: The text payload.
-        *   `alt_turn`: An integer flag used to group messages into "turns" (execution cycles).
+        *   `member_id`: The full id of the member that wrote it.
+        *   `alt_turn`: A 0/1 flag that flips each turn, grouping messages into turns (execution cycles).
 
-        ## Execution Engine (`src/core/behaviors/default.py`)
+        ## Execution Engine (`src/plugins/workflows/behaviors/default.py`)
 
         The execution logic is decoupled from the data structure and resides in `DefaultBehavior`. It implements a topological execution flow using `asyncio`.
 
@@ -87,21 +133,22 @@ config:
         The engine runs a continuous loop until a stop condition is met (e.g., user input required, final result produced).
 
         1.  **Dependency Resolution (`get_async_members`):**
-            *   Iterates through all members in the workflow.
-            *   Checks if a member is "runnable" by verifying if all its input sources have produced a `turn_output`.
-            *   **Concurrency:** If multiple members are ready simultaneously, they are executed in parallel using `asyncio.gather`.
+            *   Walks the members in order, skipping ones that already ran this turn, and stops at the first whose inputs haven't all produced a `turn_output`.
+            *   A member whose condition or branch fails is skipped, and it and the members downstream of it are marked unreachable.
+            *   Concurrency: If multiple members are ready at once, they run in parallel, and if one fails the others are cancelled.
 
         2.  **Looping Logic:**
-            *   The engine detects "Loopers" (connections marked to allow circular feedback).
-            *   If a looper triggers, the engine resets the `turn_output` and `last_output` of specific members, effectively resetting their state to allow them to run again within the same turn.
+            *   A connection marked `looper` feeds output back to an earlier member.
+            *   When a looper's source outputs, `MessageHistory.refresh_messages()` clears the `turn_output` and `last_output` of the members in the loop so they run again in the same turn, up to the connection's `max_loops`.
 
         3.  **Termination:**
-            *   The loop breaks when no members are runnable.
-            *   It checks `next_expected_is_last_member()` to determine if the final output has been generated.
+            *   The loop ends when no members are runnable, the turn finishes, the workflow is stopped, a member has `break_on_run`, or `autorun` is off (after one step).
+            *   `next_expected_is_last_member()` doesn't end the loop. It decides whether a member's chunks are streamed up as the workflow's final output.
+            *   A nested workflow then saves its final message under its own id, as its output.
 
-        ## Visual Editor (`src/gui/widgets/workflow_settings.py`)
+        ## Visual Editor (`src/plugins/workflows/widgets/workflow_settings.py`)
 
-        The Workflow Editor is a node-based graphical interface built on **Qt Graphics View Framework**.
+        The Workflow Editor is a node-based graphical interface built on Qt Graphics View Framework.
 
         ### Architecture
         *   **`WorkflowSettings` (ConfigWidget):** The main container. It serializes the visual state back into the JSON configuration required by the backend.

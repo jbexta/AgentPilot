@@ -16,6 +16,7 @@ class TextSettings(ConfigFields):
                 'highlighter': 'xml',
                 'fold_mode': 'xml',
                 'format_blocks': True,
+                'generate_text': True,
                 'label_position': None,
             },
         ]

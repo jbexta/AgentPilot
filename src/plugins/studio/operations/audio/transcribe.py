@@ -1,5 +1,6 @@
 import asyncio
 import json
+import math
 import os
 import subprocess
 
@@ -24,12 +25,8 @@ class Transcribe(BaseOperation):
     def run(self):
         """Show transcribe dialog for each clip."""
         for clip in self.clips_to_modify:
-            if not clip.filepath or not os.path.exists(clip.filepath):
-                continue
-            dialog = self.TranscribeDialog(
-                self.studio, clip.filepath
-            )
-            dialog.exec_()
+            if clip.filepath and os.path.exists(clip.filepath):
+                self.TranscribeDialog(self.studio, clip.filepath).exec_()
 
     class TranscribeDialog(QDialog):
         """Dialog for transcribing audio/video clips to SRT subtitles."""
@@ -87,29 +84,18 @@ class Transcribe(BaseOperation):
             if not model_obj:
                 return
 
-            base = os.path.splitext(self.filepath)[0]
-            srt_path = f"{base}.srt"
-
             self.btn_transcribe.setEnabled(False)
             self.status_label.setText("Transcribing...")
 
-            self._thread = Transcribe.TranscribeThread(
-                self.filepath, model_obj, srt_path
-            )
-            self._thread.progress.connect(self.on_progress)
-            self._thread.finished_transcription.connect(self.on_finished)
-            self._thread.error.connect(self.on_error)
+            srt_path = f"{os.path.splitext(self.filepath)[0]}.srt"
+            self._thread = Transcribe.TranscribeThread(self.filepath, model_obj, srt_path)
+            self._thread.progress.connect(self.status_label.setText)
+            self._thread.finished_transcription.connect(lambda path: self.on_done(f"Done: {path}"))
+            self._thread.error.connect(lambda msg: self.on_done(f"Error: {msg}"))
             self._thread.start()
 
-        def on_progress(self, msg):
+        def on_done(self, msg):
             self.status_label.setText(msg)
-
-        def on_finished(self, srt_path):
-            self.status_label.setText(f"Done: {srt_path}")
-            self.btn_transcribe.setEnabled(True)
-
-        def on_error(self, msg):
-            self.status_label.setText(f"Error: {msg}")
             self.btn_transcribe.setEnabled(True)
 
     class TranscribeThread(QThread):
@@ -136,61 +122,34 @@ class Transcribe(BaseOperation):
             asyncio.set_event_loop(loop)
             try:
                 duration = get_media_duration(self.filepath)
-
                 open(self.srt_path, 'w').close()
 
-                all_subtitles = []
-                subtitle_index = 1
-
-                num_chunks = max(
-                    1, int(duration // self.CHUNK_DURATION) + 1
-                )
+                subtitles = []
+                num_chunks = max(1, math.ceil(duration / self.CHUNK_DURATION))
                 for i in range(num_chunks):
                     offset = i * self.CHUNK_DURATION
-                    chunk_dur = min(
-                        self.CHUNK_DURATION, duration - offset
-                    )
+                    chunk_dur = min(self.CHUNK_DURATION, duration - offset)
                     if chunk_dur <= 0:
                         break
 
-                    self.progress.emit(
-                        f"Chunk {i + 1}/{num_chunks}: "
-                        f"extracting audio..."
-                    )
+                    self.progress.emit(f"Chunk {i + 1}/{num_chunks}: extracting audio...")
                     chunk_path = self._extract_chunk(offset, chunk_dur)
 
-                    self.progress.emit(
-                        f"Chunk {i + 1}/{num_chunks}: "
-                        f"transcribing..."
-                    )
-                    result = loop.run_until_complete(
-                        self._transcribe_file(chunk_path)
-                    )
-                    segments = self._parse_segments(result)
-
-                    for seg in segments:
-                        sub = srt.Subtitle(
-                            index=subtitle_index,
-                            start=timedelta(
-                                seconds=seg['start'] + offset
-                            ),
-                            end=timedelta(
-                                seconds=seg['end'] + offset
-                            ),
+                    self.progress.emit(f"Chunk {i + 1}/{num_chunks}: transcribing...")
+                    result = loop.run_until_complete(self._transcribe_file(chunk_path))
+                    for seg in self._parse_segments(result):
+                        subtitles.append(srt.Subtitle(
+                            index=len(subtitles) + 1,
+                            start=timedelta(seconds=seg['start'] + offset),
+                            end=timedelta(seconds=seg['end'] + offset),
                             content=seg['text'].strip(),
-                        )
-                        all_subtitles.append(sub)
-                        subtitle_index += 1
+                        ))
 
                     # Flush SRT after each chunk
                     with open(self.srt_path, 'w') as f:
-                        f.write(srt.compose(all_subtitles))
+                        f.write(srt.compose(subtitles))
 
                     os.remove(chunk_path)
-
-                # Final write
-                with open(self.srt_path, 'w') as f:
-                    f.write(srt.compose(all_subtitles))
 
                 self.finished_transcription.emit(self.srt_path)
             except Exception as e:
@@ -199,7 +158,7 @@ class Transcribe(BaseOperation):
                 loop.close()
 
         def _extract_chunk(self, offset, duration):
-            """Extract audio chunk using ffmpeg subprocess."""
+            """Extract a mono 16kHz audio chunk using ffmpeg."""
             chunk_path = self.filepath + f'.chunk_{offset}.wav'
             subprocess.run([
                 get_ffmpeg_exe(), '-y', '-i', self.filepath,
@@ -218,73 +177,56 @@ class Transcribe(BaseOperation):
             provider_name = model_obj['provider']
             provider = system.manager.providers.get(provider_name)
 
-            model_s_params = system.manager.models.get_model(model_obj)
-            model_obj['model_params'] = {
+            model_params = {
                 **model_obj.get('model_params', {}),
-                **model_s_params,
+                **system.manager.models.get_model(model_obj),
             }
+            model_obj['model_params'] = model_params
+            api_key = model_params.get('api_key')
 
-            api_key = model_obj['model_params'].get('api_key')
+            audio_file = None
+            try:
+                if provider_name == 'fal':
+                    import fal_client
+                    os.environ['FAL_API_KEY'] = api_key
+                    model_params['audio_url'] = fal_client.upload_file(filepath)
+                elif provider_name == 'replicate':
+                    os.environ['REPLICATE_API_TOKEN'] = api_key
+                    audio_file = model_params['audio'] = open(filepath, 'rb')
 
-            if provider_name == 'fal':
-                import fal_client
-                os.environ['FAL_API_KEY'] = api_key
-                audio_url = fal_client.upload_file(filepath)
-                model_obj['model_params']['audio_url'] = audio_url
-            elif provider_name == 'replicate':
-                os.environ['REPLICATE_API_TOKEN'] = api_key
-                model_obj['model_params']['audio'] = open(
-                    filepath, 'rb'
-                )
-
-            stream = await provider.run_model(model_obj)
-            for item in stream:
-                request_data = json.loads(item)
-                break
-
-            request_id = request_data['request_id']
-            model_name = request_data['model_name']
+                stream = await provider.run_model(model_obj)
+                request_data = json.loads(next(iter(stream)))
+            finally:
+                if audio_file:
+                    audio_file.close()
 
             return await provider.get_transcription_result(
-                model_name, request_id
+                request_data['model_name'], request_data['request_id']
             )
 
         def _parse_segments(self, result):
             """Normalize segments from different provider formats."""
-            segments = []
+            if isinstance(result, str):
+                return [{'start': 0, 'end': 0, 'text': result}]
+            if not isinstance(result, dict):
+                return []
 
-            if isinstance(result, dict):
-                if 'chunks' in result:
-                    for chunk in result['chunks']:
-                        ts = chunk.get('timestamp', [0, 0])
-                        segments.append({
-                            'start': (
-                                ts[0] if ts[0] is not None else 0
-                            ),
-                            'end': (
-                                ts[1] if ts[1] is not None else 0
-                            ),
-                            'text': chunk.get('text', ''),
-                        })
-                elif 'segments' in result:
-                    for seg in result['segments']:
-                        segments.append({
-                            'start': seg.get('start', 0),
-                            'end': seg.get('end', 0),
-                            'text': seg.get('text', ''),
-                        })
-                elif 'text' in result:
+            if 'chunks' in result:
+                segments = []
+                for chunk in result['chunks']:
+                    start, end = chunk.get('timestamp', [0, 0])
                     segments.append({
-                        'start': 0,
-                        'end': 0,
-                        'text': result['text'],
+                        'start': start or 0,
+                        'end': end or 0,
+                        'text': chunk.get('text', ''),
                     })
-
-            elif isinstance(result, str):
-                segments.append({
-                    'start': 0,
-                    'end': 0,
-                    'text': result,
-                })
-
-            return segments
+                return segments
+            if 'segments' in result:
+                return [{
+                    'start': seg.get('start', 0),
+                    'end': seg.get('end', 0),
+                    'text': seg.get('text', ''),
+                } for seg in result['segments']]
+            if 'text' in result:
+                return [{'start': 0, 'end': 0, 'text': result['text']}]
+            return []

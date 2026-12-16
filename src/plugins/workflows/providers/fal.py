@@ -2,33 +2,29 @@
 import json
 import asyncio
 import os
-import re
 
 from PySide6.QtWidgets import QMessageBox
 import aiohttp
 import fal_client
 
-from gui import system
 from utils.reset import reset_table
 from utils import sql
-from utils.helpers import display_message, convert_model_json_to_obj
+from utils.helpers import display_message
 from plugins.workflows.managers.providers import Provider
 
 
 class FalProvider(Provider):
     from gui.widgets.config_fields import ConfigFields
+    API_NAME = 'fal ai'
+
     def __init__(self, parent):
         super().__init__(parent=parent)
-        
-        # patch todo
-        api_key = sql.get_scalar("""
-            SELECT api_key FROM apis
-            WHERE LOWER(name) = "fal ai"
-        """) or ''
-        if api_key.startswith('$'):
-            api_key = os.environ.get(api_key[1:], '')
-        os.environ['FAL_KEY'] = api_key
-        
+
+        self.refresh_credentials()
+
+    def refresh_credentials(self):
+        os.environ['FAL_KEY'] = self._get_api_key() or ''
+
     def get_model_parameters(self, model_obj, incl_api_data=True):
         raise NotImplementedError("Not implemented")
         provider, kind, model_name = model_obj['provider'], model_obj['kind'], model_obj['_model_name']
@@ -64,56 +60,20 @@ class FalProvider(Provider):
         Returns:
             Generator yielding JSON string with request_id
         """
-        # 1. Prepare model object
-        model_obj = convert_model_json_to_obj(model_obj)
-        model_s_params = system.manager.models.get_model(model_obj)
-        model_obj['model_params'] = {**model_obj.get('model_params', {}), **model_s_params}
-        model_name = model_obj['_model_name']
-
-        # 2. Extract and validate API key
-        api_key = model_obj['model_params'].get('api_key')
+        model_name, api_key, arguments = self._prepare_model(model_obj)
         if not api_key or api_key == 'NA':
             raise ValueError("FAL_API_KEY environment variable not set")
         os.environ['FAL_API_KEY'] = api_key
 
-        # 3. Build arguments from model_params (Fal uses model-specific params)
-        arguments = {k: v for k, v in model_obj.get('model_params', {}).items()
-                     if k not in ['api_key', 'api_base']}
-
-        # Media upload fields store {"url": ..., "local_path": ...} —
-        # extract just the URL before sending to the API.
-        def extract_url(v):
-            if not isinstance(v, str):
-                return v
-            try:
-                obj = json.loads(v)
-            except (json.JSONDecodeError, TypeError):
-                return v
-            if isinstance(obj, dict) and len(obj) == 2:
-                if 'url' in obj and 'local_path' in obj:
-                    return obj['url']
-            return v
-
         for k, v in arguments.items():
             if isinstance(v, list):
-                arguments[k] = [extract_url(item) for item in v]
+                arguments[k] = [self._media_url(item) for item in v]
             else:
-                arguments[k] = extract_url(v)
+                arguments[k] = self._media_url(v)
 
-        # 4. Submit to queue (returns immediately)
+        # Submit to queue (returns immediately)
         handler = await fal_client.submit_async(model_name, arguments=arguments)
-        request_id = handler.request_id
-
-        # 5. Return generator that yields request_id as JSON string
-        def request_id_generator():
-            yield json.dumps({
-                'request_id': request_id,
-                'model_name': model_name,
-                'provider': 'fal',
-                'status': 'queued',
-            })
-
-        return request_id_generator()
+        return self._queued('fal', handler.request_id, model_name)
 
     async def get_transcription_result(self, model_name, request_id):
         """Poll and return the raw structured result as dict.
@@ -412,70 +372,6 @@ class FalProvider(Provider):
             ('provider_plugin', 'fal'),
         )
         return key, {'_model_name': model_name}
-
-    def resolve_schema(self, schema):
-        # Helper function to resolve complex JSON schemas into a single type definition
-        """
-        Returns a tuple: (resolved_schema_dict, is_nullable)
-        Recurses through anyOf/oneOf/allOf to find the 'dominant' type for the UI.
-        """
-        is_nullable = False
-        
-        # 1. Handle anyOf / oneOf (Choice structures)
-        # Logic: Check if 'null' is an option. Then pick the first non-null schema.
-        if 'anyOf' in schema or 'oneOf' in schema:
-            choices = schema.get('anyOf') or schema.get('oneOf')
-            valid_options = []
-            
-            for choice in choices:
-                if choice.get('type') == 'null':
-                    is_nullable = True
-                else:
-                    valid_options.append(choice)
-            
-            if valid_options:
-                inner_array = next((choice for choice in valid_options if choice.get('type') == 'array'), None)
-                inner_string = next((choice for choice in valid_options if choice.get('type') == 'string'), None)
-                inner_enum = next((choice for choice in valid_options if choice.get('enum')), None)
-                inner_number = next((choice for choice in valid_options if choice.get('type') == 'number'), None)
-                inner_integer = next((choice for choice in valid_options if choice.get('type') == 'integer'), None)
-                
-                chosen = valid_options[0]
-
-                if len(valid_options) == 2:
-                    if inner_number and inner_integer:
-                        chosen = inner_number
-                        if 'le' in schema:
-                            chosen['maximum'] = float(schema['le'])
-                        if 'ge' in schema:
-                            chosen['minimum'] = float(schema['ge'])
-                    elif inner_enum and inner_string:
-                        chosen = inner_enum
-                    elif inner_array and inner_string:
-                        chosen = inner_array
-                    else:
-                        pass
-                elif len(valid_options) > 2:
-                    pass
-                    
-                chosen_schema, inner_nullable = self.resolve_schema(chosen)
-                # Propagate nullability
-                return chosen_schema, (is_nullable or inner_nullable)
-            
-            # If only null is available (weird, but possible)
-            return {'type': 'null'}, True
-
-        # 2. Handle allOf (Combination structures)
-        # Logic: Merge properties from all schemas.
-        elif 'allOf' in schema:
-            merged_schema = {}
-            for sub_schema in schema['allOf']:
-                resolved_sub, _ = self.resolve_schema(sub_schema)
-                merged_schema.update(resolved_sub)
-            return merged_schema, False
-
-        # 3. Handle Standard Types
-        return schema, False
 
     async def upload_file(self, file_path):
         """Upload a local file to Fal CDN and return the URL."""

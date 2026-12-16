@@ -13,24 +13,26 @@ config:
     width: 450.0
     height: 350.0
     config:
-      data: |-
+      data: |
         # Tasks Plugin (`src/plugins/tasks`)
 
-        Tasks are things to do. Each task is run by its own workflow, optionally on a schedule.
+        Tasks are things to do, each run by its own workflow in its own chat, optionally on a schedule. The task text is in the config's `task` key, and the workflow defaults to the System setting's default task entity. Tasks can have sub-tasks, and project issues and todos are tasks with the kind `PROJECT:<id>:<type>`.
 
-        ## 1. Manager (`managers/tasks.py`)
-        `TaskManager` (BaseManager, table `tasks`, `config_is_workflow=True`):
-        *   The task text is stored in the config key `task` (`description` belongs to the workflow).
-        *   **Schedule:** an iCal `rrule` in the config. A task whose rrule has more than one occurrence gets the `RECURRING` status.
-        *   **Statuses:** `TODO`, `RUNNING`, `AWAITING_APPROVAL`, `DONE`, `FAILED`, `RECURRING`. Agents can only set `TODO` / `DONE` / `FAILED`.
-        *   **Runs:** each run is a context with kind `TASK:<id>`. A non-recurring task's status follows its runs (watched through the run manager). Runs interrupted by a shutdown are marked failed on load.
-        *   **Kinds:** `SCHEDULED` by default. Project issues and todos use `PROJECT:<id>:<type>` (see the projects plugin).
+        ## Statuses
 
-        ## 2. Daemon (`daemons/tasks.py`)
-        `TasksDaemon` runs **one long-lived loop per task uuid**. Each loop sleeps until the next occurrence, fires the task, and repeats. This avoids a cancel-and-reschedule race that caused double firing.
+        A task is `IDLE`, or `SCHEDULED` / `RECURRING` with a one-off / repeating schedule. While its chat runs it's `RUNNING`, or `REVIEW` when waiting for a confirmation, then `FAILED` on an error or back to `IDLE`. Agents set `IDLE`, `DONE` or `FAILED` with `tasks_set_status`, and a top task marked `DONE` stays `RUNNING` until its chat and sub-tasks are done.
 
-        ## 3. Page (`pages/tasks.py`)
-        `Page_Tasks_Settings` (main page "Tasks") has a calendar (`CustomCalendar`), a custom-painted 24-hour day timeline (`DayTimelineWidget`), and an `AddTaskDialog` for adding a task on a chosen date.
+        ## Schedules and Runs
+
+        The **When** field takes free text, like "every weekday at 9am", turned into an iCal rrule by the `expression_to_time` block. `TasksDaemon` sleeps until each task's next occurrence and runs it, a recurring task in a new chat and a one-off task in its latest chat (kind `TASK:<id>`).
+
+        If the workflow starts with a user member, it's sent the task text, or with **Use Template**, the System setting's `Task template` rendered with {% raw %}`{{ task }}` and `{{ task_id }}`{% endraw %}, plus the open sub-tasks. **Speed** below 1.0 pauses after each member, and **New Worktree** runs each chat in its own git worktree, removed if left unchanged.
+
+        Agents use the `tasks_list`, `tasks_get`, `tasks_add`, `tasks_update`, `tasks_set_status` and `tasks_run` tools. `tasks_run` doesn't wait, and messages the calling chat when the task stops.
+
+        ## Page (`pages/tasks.py`)
+
+        A calendar of the days tasks occur on, a timeline of the chosen day where tasks can be dragged and resized to reschedule them, and the task tree with each task's settings and chat.
       _format_block_keys:
       - data
       _TYPE: text

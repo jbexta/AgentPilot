@@ -1,0 +1,95 @@
+desc: Runs code in several languages, adapted from Open Interpreter. Used to run
+  the code blocks in chats, keeping each language's session between runs.
+Computer:
+  desc: A shared `computer` object whose `run`, `stop`, `terminate` and
+    `languages` pass straight through to its terminal.
+Terminal:
+  get_language():
+    desc: Finds a language by its name or one of its aliases, ignoring case.
+      Unknown names give nothing.
+  run():
+    desc: Runs code in a language and returns its output chunks. Consecutive
+      chunks of the same type and format are merged and active line markers
+      are left out.
+    streaming:
+      desc: With `stream=True` it returns the chunks one by one as they come,
+        active lines included.
+    display:
+      desc: With `display=True` the output is also printed as it comes.
+    sessions:
+      desc: Each language name keeps one running session, so variables persist
+        between runs. Languages that take the computer get it when started.
+  stop():
+    desc: Stops the code running in every session, keeping their state. Closing
+      a stream early stops it too.
+  terminate():
+    desc: Ends every session, so the next run starts afresh.
+Languages:
+  Python:
+    desc: Runs in a Jupyter kernel. Printed output, results, images and HTML
+      come back as chunks, and errors come back as a JSON error with the
+      traceback. Also known as `py`.
+    active line markers:
+      desc: Prints a marker before each statement, nested blocks included,
+        unless a line is a `!` or `%` magic. Blank lines are removed and
+        comments become `pass`.
+  Shell:
+    desc: Runs in the user's shell (cmd.exe on Windows). Also known as bash,
+      sh, zsh, batch and bat.
+    runs code:
+      desc: Commands run in one shell session, with stdout and stderr both
+        returned, and multiline commands work.
+    active line markers:
+      desc: Echoes a marker before each line, except when the script has
+        multiline commands (if, for, while, pipes, continuations, blocks).
+  JavaScript:
+    desc: Runs in a Node REPL, wrapped in a try/catch. The REPL's greeting,
+      prompts and `undefined` results are filtered out.
+    runs code:
+      desc: Code runs in Node when it's installed, and its output comes back.
+    active line markers:
+      desc: Logs a marker before each line, unless the code has brackets or
+        braces.
+  Ruby:
+    desc: Runs in irb, wrapped in begin/rescue so errors are printed. The echoed
+      code and `nil` results are filtered out.
+    runs code:
+      desc: Code runs in irb when it's installed, and its output comes back.
+  R:
+    desc: Runs in a quiet R session, wrapped in tryCatch. The echoed code,
+      prompts and startup message are filtered out, and the `[1]` prefix and
+      quotes are trimmed from results.
+    runs code:
+      desc: Code runs in R when it's installed, and its output comes back.
+  PowerShell:
+    desc: Runs in pwsh (powershell.exe on Windows, bash when pwsh isn't
+      installed), wrapped in try/catch with a marker before each line.
+    runs code:
+      desc: Code runs in pwsh when it's installed, and its output comes back.
+  AppleScript:
+    desc: Runs through osascript in the user's shell, with quotes escaped and a
+      marker before each non-blank line.
+    runs code:
+      desc: Code runs through osascript when it's installed (macOS), and what
+        it logs comes back.
+  HTML:
+    desc: Isn't run. The assistant is told it's being displayed, and the user
+      gets the HTML.
+  React:
+    desc: Puts the code in an HTML page with React, ReactDOM and Babel and
+      shows it to the user. Code with a line starting with `require(`,
+      `import` or `export` in its first five lines is refused.
+Subprocess sessions:
+  desc: Languages run in an interpreter process are fed the code with an end
+    marker appended, and their output is read until the marker appears.
+  output lines:
+    desc: Active line markers become active line chunks, and any text beside a
+      marker is kept. Lines a language filters out are dropped.
+  end of execution:
+    desc: The end marker, an error marker or a KeyboardInterrupt on stderr ends
+      the run.
+  closed stream:
+    desc: The output reader stops quietly when the process's stream is closed.
+  start failure:
+    desc: If the interpreter can't be started, the run returns the error as
+      output instead of failing.

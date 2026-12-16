@@ -11,10 +11,7 @@ class Probability(Member):
     workflow_insert_mode = 'single'
     OUTPUT = None
 
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
-
-    async def run(self):
+    async def receive(self):
         mode = self.config.get('mode', 'Uniform')
         roll = random.randint(1, 100)
 
@@ -36,7 +33,5 @@ class Probability(Member):
                 f'(rolled {roll}, needed <={probability})'
             )
 
-        self.workflow.save_message(
-            'sys', msg, self.full_member_id(),
-        )
-        yield 'SYS', msg
+        yield 'sys', msg
+        self.save_output('sys', msg)

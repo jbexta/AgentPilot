@@ -6,10 +6,13 @@ from PySide6.QtWidgets import QColorDialog, QPushButton
 class ColorPickerWidget(QPushButton):
     colorChanged = Signal()
 
+    option_schema = []
+
     def __init__(self, parent, **kwargs):
         super().__init__(parent)
         self.color = None
         self.setFixedWidth(24)
+        self.setFlat(True)
         self.setProperty('class', 'color-picker')
         self.clicked.connect(self.pick_color)
         self.colorChanged.connect(parent.update_config)

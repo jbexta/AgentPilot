@@ -1,5 +1,5 @@
 from plugins.workflows.members import Member
-from plugins.workflows.utils.git_checkpoints import diff, resolve_commit, snapshot
+from plugins.workflows.utils.git import diff, resolve_commit, snapshot
 from utils.helpers import set_module_type
 
 
@@ -32,5 +32,5 @@ class GitDiff(Member):
                 exclude = await self.format_config_value('exclude', '*.db')
                 target_commit = await snapshot(cwd, exclude=exclude)
             content = await diff(cwd, base_commit, target_commit) or 'No changes.'
-        self.workflow.save_message(self.default_role, content, self.full_member_id())
+        self.save_output(self.default_role, content)
         yield self.default_role, content

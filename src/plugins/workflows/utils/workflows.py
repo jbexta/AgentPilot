@@ -13,7 +13,7 @@ from utils.helpers import display_message, flatten_list
 def get_avatar_paths_from_config(config, merge_multiple=False) -> Any:
     member_type = config.get('_TYPE', 'agent')
     if member_type == 'workflow':
-        if 'avatar_path' in config:
+        if config.get('avatar_path'):
             return config['avatar_path']
 
         paths = []
@@ -66,20 +66,15 @@ def get_member_name_from_config(config, incl_types=('agent', 'workflow')) -> str
         )
         return 'Invalid member'
 
-    name_key = getattr(member_class, 'name_key', None)
-    default_name = getattr(member_class, 'default_name', 'Assistant')
-    if name_key:
-        name = config.get(name_key, default_name)
-        return name
-    else:
-        return default_name
+    return config.get('name') or getattr(member_class, 'default_name', 'Assistant')
 
 
-def resolve_linked_config(linked_id, visited=None):
+def resolve_linked_config(linked_id, visited=None, member_config=None):
     """Fetch config from DB for a linked_id like 'entities.{uuid}'.
 
-    Recursively resolves nested linked_ids in the config.
-    Uses visited set to detect circular references.
+    Recursively resolves nested linked_ids in the config. A member linking
+    back to a config being resolved is cut to a stub, which is resolved in
+    turn when it's opened or run.
 
     Parameters
     ----------
@@ -87,52 +82,79 @@ def resolve_linked_config(linked_id, visited=None):
         Format: 'table.uuid'
     visited : set, optional
         Set of already-visited linked_ids for cycle detection.
+    member_config : dict, optional
+        The linking member's config, whose `group.*` keys are kept.
 
     Returns
     -------
     dict or None
         Resolved config, or None if entity not found.
     """
-    if not linked_id:
+    config = load_linked_config(linked_id)
+    if config is None:
         return None
 
-    if visited is None:
-        visited = set()
+    config = resolve_members(config, (visited or set()) | {linked_id})
+    return config | {k: v for k, v in (member_config or {}).items() if k.startswith('group.')}
 
-    if linked_id in visited:
-        return None
 
-    visited.add(linked_id)
-
-    parts = linked_id.split('.', 1)
+def load_linked_config(linked_id):
+    """The config stored in the source of a linked_id like 'entities.{uuid}',
+    or None if it's not found."""
+    parts = (linked_id or '').split('.', 1)
     if len(parts) != 2:
         return None
 
     table, entity_uuid = parts
-
     config_json = sql.get_scalar(
         f"SELECT config FROM `{table}` WHERE uuid = ?",
         (entity_uuid,)
     )
     if config_json is None:
         return None
+    return json.loads(config_json) if isinstance(config_json, str) else config_json
 
-    config = json.loads(config_json) if isinstance(config_json, str) else config_json
 
-    # Recursively resolve nested linked_ids in members
-    members = config.get('members', [])
-    for member in members:
-        nested_linked_id = member.get('linked_id')
-        if nested_linked_id:
-            nested_config = resolve_linked_config(nested_linked_id, visited=set(visited))
-            if nested_config is not None:
-                member['config'] = nested_config
+def resolve_members(config, visited=frozenset()):
+    """A copy of a config with its linked members filled in from their
+    source, in nested workflows too.
 
-    return config
+    Linked members are saved as stubs, so resolve a config before reading
+    its members. A member linking back to a config being resolved stays a
+    stub, which is resolved in turn when it's opened or run.
+    """
+    if 'members' not in config:
+        return config
+
+    members = []
+    for member in config['members']:
+        member_config = member.get('config', {})
+        linked_id = member.get('linked_id')
+        if linked_id in visited:  # recursive, a stub keeping its look
+            source = load_linked_config(linked_id) or {}
+            outer_members = [m for m in source.get('members', []) if m.get('linked_id') not in visited]
+            member_config = member_config | {'avatar_path': get_avatar_paths_from_config(source | {'members': outer_members}), 'members': [], 'inputs': []}
+        elif linked_id:
+            member_config = resolve_linked_config(linked_id, visited, member_config) or member_config
+        else:
+            member_config = resolve_members(member_config, visited)
+        members.append(member | {'config': member_config})
+    return config | {'members': members}
+
+
+def stub_linked_members(members):
+    """Members with the nested members of linked ones left out, as they're
+    resolved from their source on load."""
+    return [
+        m | {'config': m['config'] | {'members': [], 'inputs': []}}
+        if m.get('linked_id') and 'members' in m.get('config', {}) else m
+        for m in members
+    ]
 
 
 def save_linked_config(linked_id, config):
-    """Write config back to the source entity.
+    """Write config back to the source entity, with its linked members as
+    stubs. Those are saved to their own source when they're edited.
 
     Parameters
     ----------
@@ -141,81 +163,34 @@ def save_linked_config(linked_id, config):
     config : dict
         Config to save.
     """
-    if not linked_id:
-        return
-
-    parts = linked_id.split('.', 1)
+    parts = (linked_id or '').split('.', 1)
     if len(parts) != 2:
         return
 
     table, entity_uuid = parts
-    config_to_save = {k: v for k, v in config.items() if k != 'linked_id'}
+    config_to_save = {k: v for k, v in config.items() if k != 'linked_id' and not k.startswith('group.')}
+    if 'members' in config_to_save:
+        config_to_save['members'] = stub_linked_members(config_to_save['members'])
     sql.execute(
         f"UPDATE `{table}` SET config = ? WHERE uuid = ?",
         (json.dumps(config_to_save), entity_uuid)
     )
-
-    # Recursively save nested linked members
-    for member in config_to_save.get('members', []):
-        nested_linked_id = member.get('linked_id')
-        if nested_linked_id:
-            nested_config = member.get('config', {})
-            save_linked_config(nested_linked_id, nested_config)
+    from gui.gui_utils.helpers import auto_bake_table_item
+    entity_id = sql.get_scalar(f"SELECT id FROM `{table}` WHERE uuid = ?", (entity_uuid,))
+    auto_bake_table_item(table, entity_id)
 
 
-def has_circular_link(linked_id, existing_chain=None):
-    """Check if linking to linked_id would create a cycle.
-
-    Parameters
-    ----------
-    linked_id : str
-        The linked_id to check.
-    existing_chain : set, optional
-        Set of linked_ids already in the chain.
-
-    Returns
-    -------
-    bool
-        True if a cycle would be created.
-    """
-    if not linked_id:
-        return False
-
-    if existing_chain is None:
-        existing_chain = set()
-
-    if linked_id in existing_chain:
-        return True
-
-    existing_chain.add(linked_id)
-
-    parts = linked_id.split('.', 1)
-    if len(parts) != 2:
-        return False
-
-    table, entity_uuid = parts
-    config_json = sql.get_scalar(
-        f"SELECT config FROM `{table}` WHERE uuid = ?",
-        (entity_uuid,)
+def has_live_agent(config):
+    """Whether a member config is a Live Agent, or a workflow holding one."""
+    return config.get('_TYPE', 'agent') == 'live_agent' or any(
+        has_live_agent(member.get('config', {})) for member in config.get('members', [])
     )
-    if config_json is None:
-        return False
-
-    config = json.loads(config_json) if isinstance(config_json, str) else config_json
-
-    members = config.get('members', [])
-    for member in members:
-        nested_linked_id = member.get('linked_id')
-        if nested_linked_id:
-            if has_circular_link(nested_linked_id, existing_chain=set(existing_chain)):
-                return True
-
-    return False
 
 
 EXPENSIVE_MEMBER_TYPES = (
     'user', 'agent', 'live_agent', 'contact',
     'prompt', 'audio', 'image', 'video', 'voice',
+    'wait', 'notif',
 )
 
 
@@ -228,7 +203,7 @@ def is_instant_runnable(config, seen=None):
                    for m in config.get('members', []))
     if member_type == 'text':
         return bool(blocks_instant_runnable(config.get('data', ''), seen))
-    from plugins.workflows.utils.acp import is_acp_agent
+    from plugins.workflows.members.base import is_acp_agent
     return member_type not in EXPENSIVE_MEMBER_TYPES and not is_acp_agent(member_type)
 
 
@@ -393,27 +368,6 @@ def merge_multiple_into_workflow_config(members, inputs) -> Dict[str, Any]:
     return merged_config
 
 
-async def receive_workflow(
-    config: Dict[str, Any] = None,
-    kind: str = 'BLOCK',
-    params: Dict[str, Any] = None,
-    tool_uuid: str = None,
-    chat_title: str = '',
-    main=None,
-    workflow=None,
-):
-    if workflow is None:
-        from plugins.workflows.members.workflow import Workflow
-        wf_config = merge_config_into_workflow_config(config)
-        workflow = Workflow(main=main, config=wf_config, kind=kind, params=params, tool_uuid=tool_uuid, chat_title=chat_title)
-
-    try:
-        async for key, chunk in workflow.run():
-            yield key, chunk
-    except StopIteration:  # !nestmember! #
-        raise Exception("Pausing nested workflows isn't implemented yet")
-
-
 async def compute_workflow_async(  # todo rename, clean
     config: Dict[str, Any] = None,
     kind: str = 'BLOCK',
@@ -423,10 +377,17 @@ async def compute_workflow_async(  # todo rename, clean
     main=None,
     workflow=None,
 ):
-    response = ''
-    async for key, chunk in receive_workflow(config=config, kind=kind, params=params, tool_uuid=tool_uuid, chat_title=chat_title, main=main, workflow=workflow):
-        response += chunk
-    return response
+    """Run a workflow and return its output, see ``Workflow.get_final_message``."""
+    if workflow is None:
+        from plugins.workflows.members.workflow import Workflow
+        wf_config = merge_config_into_workflow_config(config)
+        workflow = Workflow(main=main, config=wf_config, kind=kind, params=params, tool_uuid=tool_uuid, chat_title=chat_title)
+    messages = workflow.message_history.messages
+    run_start_id = messages[-1].id if messages else 0
+    async for _ in workflow.run():
+        pass
+    final_message = workflow.get_final_message(run_start_id)
+    return final_message.content if final_message else ''
 
 
 def compute_workflow(  # todo rename

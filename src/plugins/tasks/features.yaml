@@ -1,0 +1,196 @@
+desc: Tasks are things to do, each run by its own workflow in its own chats, on demand
+  or on a schedule. A task's status follows its runs, and tasks can have sub-tasks.
+Tasks page:
+  desc: A main page with a month calendar and a day diary above a tree of every task.
+    The selected task's text, options and chat are shown beside the tree.
+  New task:
+    desc: The Add button opens a dialog asking for a name and the task's text.
+    Create disabled until filled:
+      desc: Create stays disabled until the name or the task text has something
+        in it.
+    cancel:
+      desc: Cancel closes the dialog without adding a task.
+    create:
+      desc: Create adds the task with the default task entity's workflow and the
+        text, and selects it.
+    name from the text:
+      desc: Leaving the name empty names the task after the first 50 characters
+        of its text.
+  Task tree:
+    status icons:
+      desc: Each task shows an icon for its status. Done tasks are dimmed and listed
+        after the others.
+    other kinds grouped:
+      desc: Tasks of other kinds, such as project tasks, are grouped under a
+        folder per kind, e.g. one per project.
+    Set Status menu:
+      desc: Right-clicking a task offers a Set Status submenu with every status,
+        which sets it.
+    rename:
+      desc: Renaming a task in the tree also shows the new name as its chat title.
+  Delete task:
+    desc: The Delete button asks whether to delete the task, its sub-tasks and their
+      chats.
+    cancel:
+      desc: Answering No keeps the task.
+    with sub-tasks and chats:
+      desc: Answering Yes deletes the task, every sub-task below it and all their
+        chats and messages.
+  Task panel:
+    task text:
+      desc: Editing the Task field saves the text to the task.
+    When:
+      desc: Typing a time expression and leaving the field converts it to a schedule
+        with the time expression blocks, saves it and shows the cleaned-up expression.
+      unchanged:
+        desc: Leaving the field without changing the expression doesn't reschedule
+          the task.
+      cleared:
+        desc: Clearing the field removes the schedule and makes the task idle.
+    options:
+      desc: Use Template, New Worktree and Branch From are saved per task.
+    shows outside changes:
+      desc: Changes made outside the panel, e.g. by an agent, are shown, unless the
+        user is typing in the task text.
+  Task chat:
+    desc: Below the text, the task's workflow above its latest chat.
+    empty chat:
+      desc: A task without messages has no message input, only the run button, and
+        the chat shrinks to give the task text the space. New chat and Worktree
+        are hidden.
+    run:
+      desc: The run button starts the task in its chat, sending the task text as
+        the message of the workflow's first user member.
+    new chat:
+      desc: The New chat button starts a fresh chat for the task once the current
+        one has messages.
+    title is the task name:
+      desc: Editing the chat title renames the task.
+    run needs a project for a worktree:
+      desc: Running a task with New Worktree on that isn't in a project shows an
+        error and doesn't start it.
+    worktree menu:
+      desc: When the chat has its own worktree, the Worktree button shows a menu with
+        its branch and Apply Changes, Merge, Squash Merge and Remove.
+      remove:
+        desc: Remove asks to confirm, then deletes the worktree and its branch and
+          points the chat back at the main checkout.
+  Calendar:
+    desc: A month calendar marking today, with a dot on each day that has a task
+      scheduled, up to four.
+    day diary:
+      desc: Selecting a day shows its date and a 24-hour timeline of the tasks scheduled
+        that day.
+    click a task:
+      desc: Clicking a task in the timeline selects it in the tree.
+    drag to move:
+      desc: Dragging a task in the timeline moves its start time, snapped to 15 minutes,
+        and saves it to its schedule and time expression.
+    drag to resize:
+      desc: Dragging the bottom edge of a task changes its duration, snapped to 15
+        minutes and at least 15.
+    Add task on a day:
+      desc: The + button, or right-clicking the calendar or the timeline, opens a
+        dialog for a task's name, time, repeat and duration on the selected day.
+      OK disabled until named:
+        desc: OK stays disabled until a name is typed.
+      cancel:
+        desc: Cancel closes the dialog without adding a task.
+      create:
+        desc: OK adds the task scheduled on that day and selects it.
+    build_rrule():
+      desc: Turns a date, time and repeat (Once, Daily, Weekly, Monthly, Yearly) into
+        an rrule and a time expression such as "Daily at 09:30".
+    extract_time_from_rrule():
+      desc: Reads the hour and minute of an rrule's start, or None without one.
+Task manager:
+  add():
+    desc: A task added without a workflow gets the default task entity's workflow,
+      linked to it, and its text is stored as the task.
+  set_item_status():
+    desc: Sets a task's status, optionally adding a note to its text. Unknown statuses
+      are refused.
+  append_note():
+    desc: Adds a timestamped line to the end of a task's text.
+  set_schedule():
+    desc: Saves a task's schedule. A repeating one makes the task RECURRING, a one-off
+      one SCHEDULED and none IDLE.
+  apply_time_expression():
+    desc: Converts a free-form time expression to an rrule and back to a clean expression
+      with two blocks, reading their `<answer>` tags. A missing start is set to now,
+      and an inline DTSTART is moved to its own line. An empty expression clears
+      the schedule.
+  sync_recurring_statuses():
+    desc: On startup, tasks with a repeating schedule are made RECURRING, and RECURRING
+      tasks without one IDLE.
+  idle_interrupted():
+    desc: On startup, tasks left RUNNING or in REVIEW by a run the app closed on are
+      made IDLE, leaving those still running.
+  delete():
+    desc: Deletes a task with all its sub-tasks and their chats, stopping their runs.
+  task_id_for_context():
+    desc: The task a chat belongs to, from its `TASK:<id>` kind, or None.
+  prepare_context():
+    desc: Points a task's latest chat at its current workflow and name, or creates
+      a chat when asked for a new one or it has none.
+  first_user_member_id():
+    desc: The id of a workflow's first member when it's a user member, whose message
+      is the task.
+  run_message():
+    desc: The message starting a run. With Use Template, the task's id and name, the
+      task text rendered with the Task template setting and its open sub-tasks, asking
+      to work on or continue the task. Otherwise just the task text.
+  run_scheduled():
+    desc: Runs a task. A recurring task runs in a new chat, a one-off one continues
+      its latest chat. A worktree that can't be created fails the task.
+  status follows runs:
+    desc: A task's status follows its chat's runs, however they started. It's RUNNING
+      while running, REVIEW while waiting for approval, FAILED with the error when
+      a run raises, and a sub-task the agent didn't finish goes back to IDLE.
+  root task status:
+    desc: A top-level task is RUNNING while its chat or any sub-task runs, and only
+      DONE once it was marked done and every sub-task is done. Stopping without
+      finishing makes it IDLE.
+  notify_caller_soon():
+    desc: Starts notify_caller without waiting for it, for a Stop hook's Code
+      block.
+  notify_caller():
+    desc: When a task started by another chat stops, that chat is messaged whether
+      it finished, with its status, or stopped, with its last reply, and which of
+      its other tasks are still running. A chat that isn't running is run with the
+      message.
+  Agent tools:
+    tasks_list():
+      desc: Lists tasks as JSON with their status, schedule and parent, optionally
+        filtered by name or status.
+    tasks_get():
+      desc: Returns a task with its description, schedule and sub-tasks as JSON. An
+        unknown id is an error.
+    tasks_add():
+      desc: Adds a task, or a sub-task under a parent with the parent's folder and
+        kind, with its text and an optional schedule. A description is required.
+    tasks_update():
+      desc: Updates a task's name, text or schedule.
+    tasks_set_status():
+      desc: Sets a task to IDLE, DONE or FAILED with a note, defaulting to the task
+        of the calling chat. Recurring tasks have no status to set. A top-level task
+        marked DONE waits for its chat and sub-tasks to finish.
+    tasks_run():
+      desc: Starts a task in its own chat without waiting for it. A task already running
+        is an error.
+Tasks daemon:
+  desc: A background loop per scheduled task that sleeps until its next occurrence,
+    runs it, and repeats.
+  runs at occurrences:
+    desc: A task runs at each occurrence of its schedule, once per occurrence, until
+      it has none left.
+  reloads on change:
+    desc: Reloading keeps the loops of unchanged schedules, restarts changed ones
+      and stops those of removed tasks.
+  invalid schedules:
+    desc: A schedule that can't be parsed is skipped without stopping the others.
+  task errors:
+    desc: An error running a task is shown as a warning and the loop carries on.
+  list_tasks_per_day():
+    desc: Maps each date to the tasks with an occurrence on it, ignoring unparseable
+      schedules. Used for the calendar's dots and diary.

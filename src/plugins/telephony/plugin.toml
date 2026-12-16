@@ -5,4 +5,5 @@ description = "Phone calls for live agents: telephony providers, webhook daemon,
 requires = ["workflows"]
 
 [dependencies]
+cryptography  = { version = "46.0.7", import = "cryptography" }
 pycloudflared = { version = "0.3.0", import = "pycloudflared" }

@@ -1,5 +1,4 @@
-from PySide6.QtCore import Qt, QSize
-from PySide6.QtGui import QIcon
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QSizePolicy, QWidget, QPushButton, QHBoxLayout
 
 from gui.gui_utils.icon_button import IconButton

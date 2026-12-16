@@ -34,16 +34,26 @@ class ClaudeCodeSettings(ConfigJoined):
 
     class Options(ConfigFields):
         def __init__(self, parent):
-            super().__init__(parent=parent)
+            super().__init__(parent=parent, auto_label_width=True)
             self.conf_namespace = 'chat'
             self.schema = [
                 {
-                    'text': 'Force subscription login',
+                    'text': 'Use subscription login',
                     'key': 'force_subscription',
                     'type': bool,
-                    'default': False,
+                    'default': True,
                     'tooltip': 'Ignore API keys and bill your own Claude '
                                'subscription login instead.',
+                    'row_key': 0,
+                },
+                {
+                    'text': 'Share session',
+                    'key': 'share_session',
+                    'type': bool,
+                    'default': False,
+                    'tooltip': 'Use the same Claude session as the other '
+                               'Claude members of the chat that share '
+                               'theirs. They need the same working dir.',
                     'row_key': 0,
                 },
                 {
@@ -53,7 +63,18 @@ class ClaudeCodeSettings(ConfigJoined):
                     'default': False,
                     'tooltip': "Skip the user's .mcp.json and global MCP "
                                'servers; only use servers from this app.',
-                    'row_key': 0,
+                    'row_key': 1,
+                },
+                {
+                    'text': 'File rewind on branches',
+                    'key': 'file_rewind',
+                    'type': bool,
+                    'default': False,
+                    'tooltip': 'Editing an earlier message also restores '
+                               "the files Claude's Write and Edit tools "
+                               'changed since. Bash and subagent changes '
+                               'are not restored.',
+                    'row_key': 1,
                 },
             ]
 
@@ -160,7 +181,6 @@ class ClaudeCodeSettings(ConfigJoined):
                 'highlighter': 'xml',
                 'fold_mode': 'xml',
                 'format_blocks': True,
-                'enhancement_key': 'system_message',
                 'label_position': None,
             },
         ]
@@ -268,6 +288,13 @@ class ClaudeCodeSettings(ConfigJoined):
                         'type': bool,
                         'default': True,
                         'row_key': 0,
+                    },
+                    {
+                        'text': 'Agent',
+                        'type': bool,
+                        'default': False,
+                        'row_key': 0,
+                        'tooltip': "Claude's own subagents, shown in the chat's step groups",
                     },
                     {
                         'text': 'Glob',

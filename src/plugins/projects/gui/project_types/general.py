@@ -1,29 +1,28 @@
 import json
+from textwrap import indent
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QIcon, QPixmap
-from PySide6.QtWidgets import QApplication, QPushButton, QTreeWidgetItem
+from PySide6.QtWidgets import QPushButton, QTreeWidgetItem
 
-from gui.style import ACCENT_COLOR_1
-from utils.helpers import block_signals
+from gui.gui_utils.style import ACCENT_COLOR_1
+from utils.helpers import block_signals, llm_tool
 
-from gui.gui_utils.helpers import colorize_pixmap, find_ancestor_tree_item_id, find_main
-from gui.gui_utils.custom_menu import CustomMenu
+from gui.gui_utils.helpers import colorize_pixmap, find_ancestor_tree_item_id
 from gui.widgets.config_db_tree import ConfigDBTree
 from gui.widgets.config_fields import ConfigFields
 from gui.widgets.config_joined import ConfigJoined
 from gui.widgets.config_json_tree import ConfigJsonTree
 from gui.widgets.config_tabs import ConfigTabs
 from plugins.files.widgets.file_tree import FileTree
-from plugins.workflows.utils.agent_kinds import AgentKindTree
+from plugins.workflows.widgets.agent_kind_tree import AgentKindTree
 from plugins.workflows.widgets.agent_context import AgentContext
 from plugins.workflows.widgets.chat_widget import ChattableWorkflowWidget
-from plugins.workflows.pages.plans import Page_Plan_Settings
+# from plugins.workflows.pages.plans import Page_Plan_Settings
 from plugins.workflows.pages.skills import Page_Skill_Settings
 from plugins.tasks.pages.tasks import Page_Tasks_Settings
-from utils.helpers import display_message
 from plugins.workflows.utils.workflows import get_entity_workflow_config
-from utils.reset import run_bake_block_maps
+from utils.reset import bake_block_maps, run_bake_block_maps
 
 
 class GeneralProject(ConfigJoined):
@@ -114,11 +113,11 @@ class GeneralProject(ConfigJoined):
             path = config.get('working_dir', '')
             self.set_root_directory(path)
 
-        def _add_extra_file_actions(self, menu, file_path):
-            action = menu.addAction("Show chats that edited")
-            action.triggered.connect(
-                lambda: self._show_chats_that_edited(file_path)
-            )
+        # def _extra_file_items(self, file_path):
+        #     return [{
+        #         'text': 'Show chats that edited',
+        #         'target': lambda: self._show_chats_that_edited(file_path),
+        #     }]
 
         def _show_chats_that_edited(self, file_path):
             working_dir = (
@@ -149,19 +148,14 @@ class GeneralProject(ConfigJoined):
             super().__init__(
                 parent=parent,
                 pages={
-                    'Chat': self.Project_Tasks_Tree(parent=self),
-                    'Todo': self.Project_Typed_Tasks_Tree(parent=self, task_type='Todo', item_name='todo'),
-                    'Issues': self.Project_Typed_Tasks_Tree(parent=self, task_type='Issues', item_name='issue'),
+                    'Chat': self.Project_Chats_Tree(parent=self),
+                    'Tasks': self.Project_Tasks_Tree(parent=self),
                     'Skills': self.Project_Skills_Tree(parent=self),
                     'Blocks': self.Project_Blocks_Tree(parent=self),
-                    'Plans': self.Project_Plans_Tree(parent=self),
+                    # 'Plans': self.Project_Plans_Tree(parent=self),
                 }
             )
             self.propagate_config = True
-            # Match the tree text size used on other pages
-            for page in self.pages.values():
-                if hasattr(page, 'tree'):
-                    page.tree.setFont(QApplication.font(page.tree))
             # Shown under the Blocks tree, but saved with the project
             self.block_maps = self.Block_Maps(parent=self)
             self.pages['Blocks'].tree_layout.addWidget(self.block_maps)
@@ -181,7 +175,14 @@ class GeneralProject(ConfigJoined):
         def get_config(self):
             return {**super().get_config(), **self.block_maps.get_config()}
 
-        class Project_Tasks_Tree(ConfigDBTree):
+        def get_agent_visualisation(self, refs):
+            text = super().get_agent_visualisation(refs)
+            if self.content.currentWidget() is not self.pages['Blocks']:
+                return text
+            block_maps = self.block_maps.get_agent_visualisation(refs)
+            return f"{text}\n{indent(block_maps, ' ' * 12)}"
+
+        class Project_Chats_Tree(ConfigDBTree):
             def __init__(self, parent):
                 super().__init__(
                     parent=parent,
@@ -193,14 +194,14 @@ class GeneralProject(ConfigJoined):
                             id,
                             folder_id
                         FROM contexts
-                        WHERE kind = :kind
+                        WHERE kind = :kind AND parent_id IS NULL
                         ORDER BY id DESC
                     """,
                     kind=lambda: f'PROJECT:{find_ancestor_tree_item_id(parent)}',
                     folder_key=lambda: f'project:{find_ancestor_tree_item_id(parent)}:task',
                     schema=[
                         {
-                            'text': 'Tasks',
+                            'text': 'Chats',
                             'key': 'name',
                             'type': str,
                             'stretch': True,
@@ -215,6 +216,7 @@ class GeneralProject(ConfigJoined):
                     config_widget=self.Project_Chat_Widget(parent=self),
                     tree_header_hidden=True,
                     collapsible_tree=True,
+                    collapsed_buttons_noun='chat',
                     notify_unread=True,
                     extra_buttons=[
                         {
@@ -242,47 +244,6 @@ class GeneralProject(ConfigJoined):
                 self.all_chats_btn.clicked.connect(self.exit_chats_for_file_mode)
                 self.all_chats_btn.hide()
                 self.tree_layout.insertWidget(0, self.all_chats_btn)
-
-                self.collapsed_buttons = self.Collapsed_Buttons(parent=self)
-                self.config_layout.insertWidget(0, self.collapsed_buttons)
-                self.update_collapsed_buttons()
-
-            class Collapsed_Buttons(CustomMenu):
-                def __init__(self, parent):
-                    super().__init__(parent)
-                    self.schema = [
-                        {
-                            'text': '+',
-                            'icon_path': ':/resources/icon-new.png',
-                            'tooltip': 'New chat',
-                            'target': parent.add_item,
-                        },
-                        {
-                            'text': '<',
-                            'icon_path': ':/resources/icon-arrow-left.png',
-                            'tooltip': 'Show chats',
-                            'target': parent.expand_tree,
-                            'visibility_predicate': parent.is_tree_collapsed,
-                        },
-                    ]
-                    self.create_toolbar(parent)
-
-            def is_tree_collapsed(self):
-                from gui import system
-                return system.manager.config.get(self.tree_collapsed_key, False)
-
-            def update_collapsed_buttons(self):
-                self.collapsed_buttons.setVisible(self.is_tree_collapsed())
-                self.collapsed_buttons.reload_predicates()
-
-            def on_tree_splitter_moved(self):
-                super().on_tree_splitter_moved()
-                self.update_collapsed_buttons()
-
-            def expand_tree(self):
-                total = sum(self.splitter.sizes())
-                self.splitter.setSizes([250, total - 250])
-                self.on_tree_splitter_moved()
 
             def _toggle_group_by_file(self):
                 self._group_by_file = not self._group_by_file
@@ -383,7 +344,7 @@ class GeneralProject(ConfigJoined):
 
                 draft_id = self.db_connector.get_scalar("""
                     SELECT c.id FROM contexts c
-                    WHERE c.kind = :kind AND c.name = ''
+                    WHERE c.kind = :kind AND c.name = '' AND c.parent_id IS NULL
                       AND NOT EXISTS (
                           SELECT 1 FROM contexts_messages m WHERE m.context_id = c.id
                       )
@@ -489,7 +450,7 @@ class GeneralProject(ConfigJoined):
                     kind = kind()
                 existing_id = self.db_connector.get_scalar("""
                     SELECT c.id FROM contexts c
-                    WHERE c.kind = ? AND c.name = ''
+                    WHERE c.kind = ? AND c.name = '' AND c.parent_id IS NULL
                         AND NOT EXISTS (
                             SELECT 1 FROM contexts_messages m
                             WHERE m.context_id = c.id
@@ -561,7 +522,7 @@ class GeneralProject(ConfigJoined):
                         'SELECT kind FROM contexts WHERE id = ?', (task_id,),
                     )
 
-        class Project_Skills_Tree(AgentKindTree, ConfigDBTree):
+        class Project_Skills_Tree(AgentKindTree):
             def __init__(self, parent):
                 super().__init__(
                     parent=parent,
@@ -610,14 +571,21 @@ class GeneralProject(ConfigJoined):
                     searchable=True,
                     collapsible_tree=True,
                     group_by_kind=True,
+                    extra_buttons=[
+                        {
+                            'text': 'Browse SkillsMP',
+                            'icon_path': ':/resources/icon-globe.png',
+                            'target': self.browse_skillsmp,
+                        },
+                    ],
                 )
 
             # A skill is text (its SKILL.md), not a workflow: edit it exactly
             # like the Skills page does.
             on_item_selected = Page_Skill_Settings.on_item_selected
             save_config = Page_Skill_Settings.save_config
-            rename_item = Page_Skill_Settings.rename_item
             _db_config_for = Page_Skill_Settings._db_config_for
+            browse_skillsmp = Page_Skill_Settings.browse_skillsmp
 
             def on_edited(self):
                 from gui import system
@@ -689,30 +657,25 @@ class GeneralProject(ConfigJoined):
                         kind='BLOCK',
                     )
 
-        class Project_Typed_Tasks_Tree(Page_Tasks_Settings.Page_Scheduled_Tasks):
-            # A project's tasks of one type (e.g. `Issues`) have the kind
-            # `PROJECT:<id>:<type>`, and are also listed on the Tasks page
-            # under the project's folder for that type.
-            def __init__(self, parent, task_type, item_name):
-                super().__init__(
-                    parent=parent,
-                    kind=lambda: f'PROJECT:{find_ancestor_tree_item_id(parent)}:{task_type}',
-                    folder_key=lambda: f'project:{find_ancestor_tree_item_id(parent)}:{task_type.lower()}:task',
-                )
-                self.add_item_options = {
-                    'title': f'Add {item_name.title()}',
-                    'prompt': f'Enter a name for the {item_name}:',
-                }
-
-        class Project_Plans_Tree(Page_Plan_Settings):
-            # Reuses the standalone Plans page (markdown editor + Claude Code
-            # chat assistant + disk sync) scoped to this project via `kind`.
+        class Project_Tasks_Tree(Page_Tasks_Settings.Page_Scheduled_Tasks):
+            # A project's tasks have the kind `PROJECT:<id>`, and are also
+            # listed on the Tasks page under the project's folder.
             def __init__(self, parent):
                 super().__init__(
                     parent=parent,
                     kind=lambda: f'PROJECT:{find_ancestor_tree_item_id(parent)}',
-                    folder_key=lambda: f'project:{find_ancestor_tree_item_id(parent)}:plan',
+                    folder_key=lambda: f'project:{find_ancestor_tree_item_id(parent)}:tasks_scheduled',
                 )
+
+        # class Project_Plans_Tree(Page_Plan_Settings):
+        #     # Reuses the standalone Plans page (markdown editor + Claude Code
+        #     # chat assistant + disk sync) scoped to this project via `kind`.
+        #     def __init__(self, parent):
+        #         super().__init__(
+        #             parent=parent,
+        #             kind=lambda: f'PROJECT:{find_ancestor_tree_item_id(parent)}',
+        #             folder_key=lambda: f'project:{find_ancestor_tree_item_id(parent)}:plan',
+        #         )
 
         class Block_Maps(ConfigJoined):
             def __init__(self, parent):
@@ -728,9 +691,29 @@ class GeneralProject(ConfigJoined):
                 config = self.parent.parent.get_config()
                 run_bake_block_maps(
                     config,
-                    self.widgets[0].tree_buttons.inner_widget.btn_bake,
+                    self.widgets[0].tree_buttons.inner_widget.btn_write,
                     finished_callback=self._refresh_file_tree,
                 )
+
+            @llm_tool(
+                name='write',
+                description='Write every block map to its file',
+                params={},
+                confirm=True,
+            )
+            async def write(self):
+                config = self.parent.parent.get_config()
+                mappings = [
+                    (row['block'], row['path'])
+                    for row in config.get('block_maps.data', [])
+                    if row.get('block') and row.get('path')
+                ]
+                errors = await bake_block_maps(
+                    mappings, config.get('working_dir', ''))
+                self._refresh_file_tree()
+                if errors:
+                    raise Exception('\n'.join(errors))
+                return f'Wrote {len(mappings)} block map(s)'
 
             def _refresh_file_tree(self):
                 file_tree = self.parent.parent.widgets[1].pages['Files']
@@ -761,7 +744,7 @@ class GeneralProject(ConfigJoined):
                             },
                         ],
                         extra_buttons=[{
-                            'text': 'Bake',
+                            'text': 'Write',
                             'target': parent.on_bake,
                         }],
                     )

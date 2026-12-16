@@ -4,14 +4,15 @@ import sys
 from enum import IntEnum
 
 from PySide6.QtCore import QTimer
-from PySide6.QtGui import QPainter, QPixmap, Qt
+from PySide6.QtGui import QColor, QPainter, QPixmap, QPixmapCache, Qt
 from PySide6.QtWidgets import (
-    QAbstractButton, QLabel, QMessageBox, QTabWidget, QTreeWidget, QWidget,
+    QAbstractButton, QApplication, QDialog, QLabel, QMessageBox, QTabWidget,
+    QTreeWidget, QWidget,
 )
 
 from gui import system
-from gui.style import NOTIFY_DONE_COLOR, NOTIFY_NEW_COLOR
-from utils import sql
+from gui.gui_utils.style import NOTIFY_DONE_COLOR, NOTIFY_NEW_COLOR
+from utils import module_cipher, sql
 from utils.helpers import (
     TRANSLATIONS, convert_to_safe_case, display_message, get_metadata,
     load_language, tr,
@@ -156,6 +157,13 @@ def colorize_pixmap(pixmap, opacity=1.0, color=None):
     if pixmap.isNull():
         return pixmap
 
+    from gui.gui_utils.style import TEXT_COLOR as current_text_color
+    color = QColor(color or current_text_color)
+    cache_key = f'colorized_{pixmap.cacheKey()}_{opacity}_{color.name(QColor.HexArgb)}'
+    cached_pixmap = QPixmapCache.find(cache_key)
+    if cached_pixmap is not None:
+        return cached_pixmap
+
     colored_pixmap = QPixmap(pixmap.size())
     colored_pixmap.fill(Qt.transparent)
 
@@ -166,11 +174,10 @@ def colorize_pixmap(pixmap, opacity=1.0, color=None):
     painter.drawPixmap(0, 0, pixmap)
     painter.setOpacity(opacity)
     painter.setCompositionMode(QPainter.CompositionMode_SourceIn)
-
-    from gui.style import TEXT_COLOR as current_text_color
-    painter.fillRect(colored_pixmap.rect(), current_text_color if not color else color)
+    painter.fillRect(colored_pixmap.rect(), color)
     painter.end()
 
+    QPixmapCache.insert(cache_key, colored_pixmap)
     return colored_pixmap
 
 
@@ -293,7 +300,8 @@ def _bake_yaml_row(table_name, item_id):
     wrapped_config = {
         col_name: item_tuple[i] for i, col_name in enumerate(existing_cols)
     }
-    wrapped_config['config'] = json.loads(config)
+    wrapped_config['config'] = module_cipher.load_row_config(
+        table_name, item_id, config)
 
     parent_id = wrapped_config.pop('parent_id', None)
     if parent_id:
@@ -348,28 +356,28 @@ def _folder_path_from_id(folder_id):
 
 
 def auto_bake_table_item(table_name, item_id):
-    if not system.manager.config.get('system.auto_bake', False):
-        return
+    # if not system.manager.config.get('system.auto_bake', True):
+    #     return
     baked_in_table = sql.get_scalar(f"SELECT COUNT(*) FROM pragma_table_info('{table_name}') WHERE `name` = 'baked'") > 0
     if not baked_in_table:
         return
     if sql.get_scalar(f"SELECT baked FROM {table_name} WHERE id = ?", (item_id,)) != 1:
         return
 
-    old_name = sql.get_scalar(f"SELECT name FROM {table_name} WHERE id = ?", (item_id,))
     bake_table_item(table_name, item_id)
-    config = sql.get_scalar(f"SELECT config FROM {table_name} WHERE id = ?", (item_id,), load_json=True)
-    name = config.get('name', None)
-    if not name:
-        name = sql.get_scalar(f"SELECT name FROM {table_name} WHERE id = ?", (item_id,))
-    if old_name != name:  # todo dedupe
-        from gui.pages.modules import get_module_abs_path
-        old_file_path = get_module_abs_path(item_id, module_name=old_name)
-        if old_file_path and os.path.exists(old_file_path):
-            os.remove(old_file_path)
 
 
 def save_table_config(table_name, item_id, value, ref_widget=None, key_field='config'):
+    if table_name == 'modules':
+        config = json.loads(value)
+        metadata = get_metadata(config)
+        row_uuid, baked = sql.get_results(
+            "SELECT uuid, baked FROM modules WHERE id = ?",
+            (item_id,), return_type='tuple')
+        if not baked:
+            value = json.dumps(module_cipher.encrypt_config(config, row_uuid))
+    elif key_field == 'config' and table_name in module_cipher.ENCRYPTED_TABLES:
+        value = module_cipher.dump_row_config(table_name, item_id, json.loads(value))
     # before_value = sql.get_scalar(f"SELECT `{key_field}` FROM `{table_name}` WHERE id = ?", (item_id,))
     sql.execute(f"""UPDATE `{table_name}`
                     SET `{key_field}` = ?
@@ -384,7 +392,6 @@ def save_table_config(table_name, item_id, value, ref_widget=None, key_field='co
     #         before=before_value, after=value, ts=time.time(),
     #     ))
     if table_name == 'modules':
-        metadata = get_metadata(json.loads(value))
         sql.execute(f"""UPDATE `{table_name}`
                         SET metadata = ?
                         WHERE id = ?
@@ -425,6 +432,18 @@ def get_field_widget(col_schema, parent=None):
         print(
             f'Widget type {column_type} not found in modules. Skipping field: {column_key}')
         return None
+
+    tooltip = col_schema.get('tooltip')
+    if tooltip and not widget.toolTip():
+        widget.setToolTip(tr(tooltip))
+    if col_schema.get('readonly', False):
+        if hasattr(widget, 'setReadOnly'):
+            widget.setReadOnly(True)
+        else:
+            widget.setEnabled(False)
+    if not hasattr(widget, 'clear_value') and hasattr(widget, 'set_value') and 'default' in col_schema:
+        default = col_schema['default']
+        widget.clear_value = lambda: widget.set_value(default)
     return widget
 
 
@@ -449,10 +468,7 @@ def get_selected_pages(widget, incl_objects=False, stop_at_tree=False):  # todo 
     :return: A dictionary with class name paths as keys and selected page names as values.
     """
     from gui.widgets.config_db_tree import ConfigDBTree
-    from gui.widgets.config_joined import ConfigJoined
-    from gui.widgets.config_pages import ConfigPages
     from gui.widgets.config_table import ConfigTable
-    from gui.widgets.config_tabs import ConfigTabs
 
     result = {}
 
@@ -466,7 +482,7 @@ def get_selected_pages(widget, incl_objects=False, stop_at_tree=False):  # todo 
             return
 
         if hasattr(w, 'pages'):
-            if isinstance(w, ConfigTabs) or isinstance(w, ConfigPages):
+            if hasattr(w, 'content'):  # duck-typed: MainPages subclasses ConfigPages from before a module reload
                 selected_index = w.content.currentIndex()
                 if len(w.pages) - 1 < selected_index or (selected_index == -1 and len(w.pages) == 0):
                     return
@@ -506,64 +522,67 @@ def set_selected_pages(widget, selected_pages):
     :param selected_pages: A dictionary with class name paths as keys and selected page names as values.
     """
     from gui.widgets.config_db_tree import ConfigDBTree
-    from gui.widgets.config_joined import ConfigJoined
-    from gui.widgets.config_pages import ConfigPages
     from gui.widgets.config_table import ConfigTable
-    from gui.widgets.config_tabs import ConfigTabs
 
-    def process_widget(w, path):
+    def process_widget(w, path, assign_only=False):
         if hasattr(w, 'set_page_state'):
-            if path in selected_pages:
+            if path in selected_pages and not assign_only:
                 w.set_page_state(selected_pages[path])
             return
 
-        if path in selected_pages:
-            if isinstance(w, (ConfigTabs, ConfigPages)):
+        if path in selected_pages and not assign_only:
+            if hasattr(w, 'pages') and hasattr(w, 'content'):  # duck-typed, see get_selected_pages
                 page_name = selected_pages[path]
                 if page_name in w.pages:
-                    if isinstance(w, ConfigTabs):
-                        index = list(w.pages.keys()).index(page_name)
-                        w.content.setCurrentIndex(index)
-                    elif isinstance(w, ConfigPages):
-                        index = list(w.pages.keys()).index(page_name)
-                        w.content.setCurrentIndex(index)
-                        # Update sidebar button
+                    index = list(w.pages.keys()).index(page_name)
+                    w.content.setCurrentIndex(index)
+                    if hasattr(w, 'settings_sidebar'):  # ConfigPages
                         if w.bottom_to_top:
                             index = len(w.pages) - 1 - index
                         w.settings_sidebar.button_group.button(index).setChecked(True)
+                        w.build_if_unbuilt(w.pages[page_name])
                     # elif isinstance(w, FileTree):
                     #     w.navigate_to(Path(selected_pages[path]), update_page_path=False)
 
         if hasattr(w, 'pages'):
             for page_name, page_widget in w.pages.items():
-                process_widget(page_widget, f"{path}.{page_name}")
+                process_widget(page_widget, f"{path}.{page_name}", assign_only)
 
         elif hasattr(w, 'widgets'):
             for i, child_widget in enumerate(w.widgets):
-                process_widget(child_widget, f"{path}.widget_{i}")
+                process_widget(child_widget, f"{path}.widget_{i}", assign_only)
 
         elif hasattr(w, 'config_widget'):
             if path in selected_pages:
                 if isinstance(w, ConfigDBTree):
-                    w.load(select_id=selected_pages[path])
-                elif isinstance(w, ConfigTable):
+                    select_id = selected_pages[path]
+                    if assign_only:
+                        w.restore_select_id = select_id
+                    else:
+                        w.restore_select_id = None
+                        if str(w.get_selected_item_id()) != str(select_id):
+                            w.load(select_id=select_id)
+                elif isinstance(w, ConfigTable) and not assign_only:
                     w.load()
                     w.select_item_by_id(selected_pages[path])
             if w.config_widget:
-                process_widget(w.config_widget, f"{path}.config_widget")
+                process_widget(w.config_widget, f"{path}.config_widget", assign_only)
 
+    # Trees selecting the restored item when a page switch loads them
+    # avoids loading their first item and then the restored one.
+    process_widget(widget, widget.__class__.__name__, assign_only=True)
     process_widget(widget, widget.__class__.__name__)
 
 
-def retranslate(widget, language):
-    """Switch the text of `widget` and its children to `language`"""
+def retranslate(language):
+    """Switch the text of every window to `language`"""
     english = {v: k for k, v in TRANSLATIONS.items()}
     load_language(language)
 
     def translate(text):
         return tr(english.get(text, text))
 
-    for w in widget.findChildren(QWidget):
+    for w in QApplication.allWidgets():
         if w.toolTip():
             w.setToolTip(translate(w.toolTip()))
         if isinstance(w, (QLabel, QAbstractButton)) and w.text():
@@ -588,6 +607,22 @@ def safe_single_shot(msec, callback):
             print(f"Timer callback error: {e}")
 
     QTimer.singleShot(msec, safe_callback)
+
+
+def delete_after_dialogs(widget):
+    """Delete `widget` once the open dialogs it owns are closed"""
+    open_dialogs = [d for d in widget.findChildren(QDialog) if d.isVisible()]
+    if not open_dialogs:
+        widget.deleteLater()
+        return
+
+    def on_finished(dialog):
+        open_dialogs.remove(dialog)
+        if not open_dialogs:
+            widget.deleteLater()
+
+    for dialog in open_dialogs:
+        dialog.finished.connect(lambda _, d=dialog: on_finished(d))
 
 
 def set_style_property(widget, name, value):

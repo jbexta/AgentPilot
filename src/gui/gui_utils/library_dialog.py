@@ -120,9 +120,7 @@ class LibraryDialog(QDialog):
                     row[1],
                     json.dumps(
                         merge_config_into_workflow_config(
-                            json.loads(row[2]),
-                            entity_id=row[1],
-                            entity_table=tbl_name,
+                            json.loads(row[2])
                         )
                     ),
                     tbl_name,

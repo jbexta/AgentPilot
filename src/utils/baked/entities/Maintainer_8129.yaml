@@ -1,0 +1,112 @@
+uuid: 8129574b-3ddc-43c7-bc81-5cf4cc23bbb4
+name: Maintainer
+config:
+  _TYPE: workflow
+  name: Maintainer
+  avatar_path: null
+  description: ''
+  members:
+  - id: '4'
+    linked_id: null
+    loc_x: 73
+    loc_y: 78
+    width: 450.0
+    height: 350.0
+    config:
+      directory: '{{ cwd }}'
+      from: '{{ project_name }}_snapshot'
+      to: ''
+      avatar_path: :/resources/icon-blocks.png
+      name: Git Diff
+      _TYPE: git_diff
+      group.output_role: block
+      group.output_placeholder: diff
+      group.hide_bubbles: false
+  - id: '5'
+    linked_id: null
+    loc_x: 167
+    loc_y: 111
+    width: 450.0
+    height: 350.0
+    config:
+      avatar_path: :/resources/icon-blocks.png
+      name: Git Checkpoint
+      _TYPE: git_checkpoint
+      group.output_role: block
+      group.output_placeholder: ''
+      group.hide_bubbles: true
+  - id: '7'
+    linked_id: entities.fb14bd04-d41a-4c2a-9b16-5575ace5aca0
+    loc_x: 261
+    loc_y: 70
+    width: 450.0
+    height: 350.0
+    config:
+      _TYPE: workflow
+      name: Builder
+      avatar_path: null
+      description: ''
+      members: []
+      inputs: []
+      options:
+        filter_role: All
+        confirm: false
+        stop_ends_turn: true
+        autorun: true
+        show_hidden_bubbles: false
+        show_nested_bubbles: true
+        mini_view: false
+      params: []
+  - id: '8'
+    linked_id: null
+    loc_x: 170
+    loc_y: 41
+    width: 450.0
+    height: 350.0
+    config:
+      data: |-
+        {% if diff %}
+        Review the following code changes.
+        If you find any: bugs / security issues / optimizations, create *one* new task under this project to fix them.
+        Update the docs if they're no longer accurate or up to date after these changes.
+        Update the language files for any new or changed text, using English as the source.
+        Update the tests to cover any new or changed behaviour.
+
+        ```diff
+        {{ diff }}
+        ```
+        {% else %}
+        There was an error getting the diff
+        {% endif %}
+      _format_block_keys:
+      - data
+      _TYPE: text
+      name: Text
+  inputs:
+  - source_member_id: '4'
+    target_member_id: '5'
+    config:
+      looper: false
+      name: Agent
+  - source_member_id: '4'
+    target_member_id: '8'
+    config:
+      looper: false
+      mappings.data: []
+      branch: null
+      conditional: true
+      condition: diff != "No changes."
+  - source_member_id: '8'
+    target_member_id: '7'
+    config:
+      looper: false
+      mappings.data:
+      - source: Output
+        target: Message
+  options:
+    autorun: true
+    show_hidden_bubbles: false
+    show_nested_bubbles: false
+    mini_view: false
+  params: []
+kind: AGENT

@@ -3,6 +3,8 @@ import logging
 import docker
 from docker.errors import NotFound, ImageNotFound, APIError
 
+from plugins.workflows.managers.environments import Environment
+
 logger = logging.getLogger(__name__)
 
 LANG_INTERPRETERS = {
@@ -15,7 +17,7 @@ LANG_INTERPRETERS = {
 }
 
 
-class Docker:
+class Docker(Environment):
     """Docker-based code execution environment.
 
     Maintains a long-running container named ``agentpilot_env_{id}``
@@ -197,30 +199,11 @@ class Docker:
             self._container = None
             return False
 
-    def get_logs(self, tail=100):
-        """Retrieve recent container logs.
-
-        Parameters
-        ----------
-        tail : int
-            Number of log lines to retrieve.
-
-        Returns
-        -------
-        str
-        """
-        if self._container is None:
-            return ''
-        try:
-            return self._container.logs(tail=tail).decode('utf-8')
-        except Exception:
-            return ''
-
     # ------------------------------------------------------------------
     # Code execution
     # ------------------------------------------------------------------
 
-    def run_code(self, lang, code, venv_path=None):
+    def run_code(self, lang, code, venv_path=None, workflow=None):
         """Execute code inside the running container.
 
         Parameters

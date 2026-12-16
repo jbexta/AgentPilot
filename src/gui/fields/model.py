@@ -16,11 +16,72 @@ from gui.widgets.config_fields import ConfigFields
 from utils import sql
 from utils.helpers import convert_model_json_to_obj, block_signals
 
+_model_rows_cache = {}
+
+
+def get_model_rows(model_kind, model_names):
+    """(api_name, display_name, data_json) of each model for a ModelComboBox.
+    Shared by combos loaded in the same event loop tick, eg. a page's fields."""
+    key = (model_kind, frozenset(model_names) if model_names is not None else None)
+    if key in _model_rows_cache:
+        return _model_rows_cache[key]
+    if not _model_rows_cache:
+        QTimer.singleShot(0, _model_rows_cache.clear)
+
+    kind_filter = "WHERE m.kind = ?" if model_kind != 'ALL' else ""
+    api_key_filter = "AND a.api_key IS NOT ''" if model_kind == 'CHAT' else ""
+    models = sql.get_results(f"""
+        SELECT
+            m.name,
+            m.kind,
+            a.name AS api_name,
+            m.provider_plugin,
+            m.config,
+            a.api_key
+        FROM models m
+        LEFT JOIN apis a
+            ON m.api_id = a.id
+        {kind_filter} {api_key_filter}
+        ORDER BY m.api_id, m.name""",
+        (model_kind,) if kind_filter else None)
+
+    rows = []
+    for display_name, kind, api_name, provider_plugin, model_config, api_key in models:
+        data = convert_model_json_to_obj(model_config)
+        if model_names is not None and data.get('_model_name') not in model_names:
+            continue
+        data.update({
+            'kind': kind,
+            'provider': provider_plugin,
+        })
+            # 'model_name': model_name,  #  or '',  # todo
+            # 'model_params': model_config,  purposefully exclude params
+        rows.append((api_name, display_name, json.dumps(data)))
+    _model_rows_cache[key] = rows
+    return rows
+
 
 class ModelComboBox(QWidget):
     """
     BE CAREFUL SETTING BREAKPOINTS DUE TO PYSIDE COMBOBOX BUG
     """
+    option_schema = [
+        {
+            'text': 'Model kind',
+            'key': 'f_model_kind',
+            'type': ('ALL', 'CHAT', 'TEXT', 'IMAGE', 'AUDIO', 'VIDEO', '3D',
+                     'DECISION'),
+            'default': 'ALL',
+        },
+        {
+            'text': 'Popup params',
+            'key': 'f_popup_params',
+            'type': bool,
+            'default': False,
+            'tooltip': 'Edit the model parameters in a popup',
+        },
+    ]
+
     def __init__(self, parent, **kwargs):
         super().__init__(parent=parent)
         self.parent = parent
@@ -196,30 +257,8 @@ class ModelComboBox(QWidget):
 
             # api_models = {}
 
-            kind_filter = "WHERE m.kind = ?" if self.model_kind != 'ALL' else ""
-            api_key_filter = "AND a.api_key IS NOT ''" if self.model_kind == 'CHAT' else ""
-            models = sql.get_results(f"""
-                SELECT
-                    m.name,
-                    m.kind,
-                    a.name AS api_name,
-                    m.provider_plugin,
-                    m.config,
-                    a.api_key
-                FROM models m
-                LEFT JOIN apis a
-                    ON m.api_id = a.id
-                {kind_filter} {api_key_filter}
-                ORDER BY m.api_id, m.name""",
-                (self.model_kind,) if kind_filter else None)
-
             last_api_name = None
-            for display_name, model_kind, api_name, provider_plugin, model_config, api_key in models:
-                if self.model_names is not None:
-                    model_name = convert_model_json_to_obj(model_config).get('_model_name')
-                    if model_name not in self.model_names:
-                        continue
-
+            for api_name, display_name, data_json in get_model_rows(self.model_kind, self.model_names):
                 if api_name != last_api_name:
                     header_item = QStandardItem(api_name)
                     header_item.setData('header', Qt.UserRole)
@@ -230,15 +269,8 @@ class ModelComboBox(QWidget):
                     model.appendRow(header_item)
                     last_api_name = api_name
 
-                data = convert_model_json_to_obj(model_config)
-                data.update({
-                    'kind': model_kind,
-                    'provider': provider_plugin,
-                })
-                    # 'model_name': model_name,  #  or '',  # todo
-                    # 'model_params': model_config,  purposefully exclude params
                 item = QStandardItem(display_name)
-                item.setData(json.dumps(data), Qt.UserRole)
+                item.setData(data_json, Qt.UserRole)
                 model.appendRow(item)
 
     def update_config(self):

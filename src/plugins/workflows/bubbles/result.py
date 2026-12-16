@@ -6,13 +6,10 @@ from plugins.workflows.bubbles import MessageBubble
 class ResultBubble(MessageBubble):
     bubble_text_color = '#ff818365'
 
-    def __init__(self, parent, message):
-        text_color = gui_system.manager.config.get('display.text_color', '#ffcacdd5')
-        super().__init__(
-            parent=parent,
-            message=message,
-            bubble_text_color=blend_hex_colors(text_color, self.bubble_text_color, 0.5),
-        )
+    def get_colors(self):
+        bg_color, text_color = super().get_colors()
+        config_text_color = gui_system.manager.config.get('display.text_color', '#ffcacdd5')
+        return bg_color, blend_hex_colors(config_text_color, text_color, 0.5)
 
     def set_message(self, message):
         super().set_message(message)

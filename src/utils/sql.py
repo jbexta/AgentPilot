@@ -1,33 +1,43 @@
 
 import os.path
+import shutil
 from contextlib import contextmanager
+from contextvars import ContextVar
 from packaging import version
 
+disposable_secrets = None
 DB_FILEPATH = None  # None will use default
-WRITE_TO_COPY = False
+_copy_mode = ContextVar('copy_mode', default=False)
+_route = ContextVar('database_route', default=None)
+UUID_DEFAULT = (
+    "(lower(hex(randomblob(4))) || '-' || lower(hex(randomblob(2))) || '-'"
+    " || '4' || substr(lower(hex(randomblob(2))), 2) || '-'"
+    " || substr('89ab', abs(random()) % 4 + 1, 1)"
+    " || substr(lower(hex(randomblob(2))), 2) || '-'"
+    " || lower(hex(randomblob(6))))"
+)
 
 
 @contextmanager
 def write_to_copy():
     """Context manager to write to db copy."""
-    global WRITE_TO_COPY
+    token = _copy_mode.set(True)
     try:
-        WRITE_TO_COPY = True
         yield
     finally:
-        WRITE_TO_COPY = False
+        _copy_mode.reset(token)
 
 
 @contextmanager
-def write_to_file(filepath):
-    """Context manager to write to db copy."""
-    global DB_FILEPATH
-    current_filepath = DB_FILEPATH
+def write_to_file(filepath, *, exact=False):
+    token = _route.set(filepath)
+    copy_token = _copy_mode.set(False) if exact else None
     try:
-        DB_FILEPATH = filepath
         yield
     finally:
-        DB_FILEPATH = current_filepath
+        if copy_token is not None:
+            _copy_mode.reset(copy_token)
+        _route.reset(token)
 
 
 def set_db_filepath(path: str):
@@ -37,49 +47,32 @@ def set_db_filepath(path: str):
 
 def get_db_path():
     from utils.filesystem import get_application_path
-    global DB_FILEPATH
-    # Check if we're running as a script or a frozen exe
-    if DB_FILEPATH:
-        return DB_FILEPATH
-    # elif getattr(sys, 'frozen', False):
-    #     application_path = get_application_path()
-    else:
-        # application_path = os.path.abspath(os.path.join(os.path.dirname(__file__), os.path.pardir, os.path.pardir))
-        application_path = get_application_path()
-
-    path = os.path.join(application_path, 'data.db')
-    if WRITE_TO_COPY:
-        path = path + '.copy'
-    return path
+    path = _route.get() or DB_FILEPATH or os.path.join(get_application_path(), 'data.db')
+    return os.fspath(path) + '.copy' if _copy_mode.get() else os.fspath(path)
 
 
 # POINT TO sqlite.py
-def execute(query, params=None, connector=None):
+def _connector(connector):
     if connector is None:
         from core.connectors.sqlite import SqliteConnector
         connector = SqliteConnector(db_path=get_db_path())
-    return connector.execute(query, params)
+    return connector
+
+
+def execute(query, params=None, connector=None):
+    return _connector(connector).execute(query, params)
 
 
 def execute_many(statements, connector=None):
-    if connector is None:
-        from core.connectors.sqlite import SqliteConnector
-        connector = SqliteConnector(db_path=get_db_path())
-    return connector.execute_many(statements)
+    return _connector(connector).execute_many(statements)
 
 
 def get_results(query, params=None, return_type='rows', incl_column_names=False, connector=None):
-    if connector is None:
-        from core.connectors.sqlite import SqliteConnector
-        connector = SqliteConnector(db_path=get_db_path())
-    return connector.get_results(query, params, return_type, incl_column_names)
+    return _connector(connector).get_results(query, params, return_type, incl_column_names)
 
 
 def get_scalar(query, params=None, return_type='single', load_json=False, connector=None):
-    if connector is None:
-        from core.connectors.sqlite import SqliteConnector
-        connector = SqliteConnector(db_path=get_db_path())
-    return connector.get_scalar(query, params, return_type, load_json)
+    return _connector(connector).get_scalar(query, params, return_type, load_json)
 
 
 def check_database_upgrade():
@@ -87,7 +80,7 @@ def check_database_upgrade():
     db_path = get_db_path()
     blank_db_path = os.path.join(os.path.dirname(db_path), 'blank.db')
     if not os.path.isfile(db_path) and os.path.isfile(blank_db_path):
-        os.rename(blank_db_path, db_path)
+        shutil.copyfile(blank_db_path, db_path)
     if not os.path.isfile(db_path):
         raise Exception(f'No database found in {db_path}. Please make sure `data.db` is located in the same directory as this executable.')
 
@@ -104,10 +97,14 @@ def check_database_upgrade():
 
 
 def define_table(table_name, relations=None, connector=None):
-    if connector is None:
-        from core.connectors.sqlite import SqliteConnector
-        connector = SqliteConnector(db_path=get_db_path())
-    return connector.define_table(table_name, relations)
+    return _connector(connector).define_table(table_name, relations)
+
+
+def drop_column_in_tables(tables, column_name):
+    for table in tables:
+        column_cnt = get_scalar(f"SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = ?", (column_name,))
+        if column_cnt:
+            execute(f"ALTER TABLE `{table}` DROP COLUMN `{column_name}`")
 
 
 def ensure_column_in_tables(tables, column_name, column_type, default_value=None, not_null=False, unique=False, force_tables=None):

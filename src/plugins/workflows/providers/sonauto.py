@@ -1,38 +1,16 @@
 
 import json
-import os
 
 import aiohttp
-from PySide6.QtWidgets import QMessageBox
 
-from gui import system
 from utils.reset import reset_table
 from utils import sql
-from utils.helpers import display_message, convert_model_json_to_obj
 from plugins.workflows.managers.providers import Provider
 
 
 class SonautoProvider(Provider):
+    API_NAME = 'sonauto'
     BASE_URL = 'https://api.sonauto.ai/v1'
-
-    def __init__(self, parent):
-        super().__init__(parent=parent)
-
-    def _get_api_key(self):
-        """Retrieve and resolve the Sonauto API key from DB."""
-        api_key = sql.get_scalar(
-            "SELECT api_key FROM apis "
-            "WHERE LOWER(name) = 'sonauto'"
-        )
-        if api_key and api_key.startswith('$'):
-            api_key = os.environ.get(api_key[1:], '')
-        return api_key
-
-    def _headers(self, api_key):
-        return {
-            'Authorization': f'Bearer {api_key}',
-            'Content-Type': 'application/json',
-        }
 
     async def run_model(self, model_obj, **kwargs):
         """Submit a Sonauto generation request and return request_id.
@@ -49,37 +27,13 @@ class SonautoProvider(Provider):
         generator
             Yields JSON string with request_id.
         """
-        model_obj = convert_model_json_to_obj(model_obj)
-        model_s_params = system.manager.models.get_model(model_obj)
-        model_obj['model_params'] = {
-            **model_obj.get('model_params', {}),
-            **model_s_params,
-        }
-        model_name = model_obj['_model_name']
-
-        api_key = model_obj['model_params'].get('api_key')
+        model_name, api_key, arguments = self._prepare_model(model_obj)
         if not api_key or api_key == 'NA':
             raise ValueError(
                 "Sonauto API key not set"
             )
 
-        arguments = {
-            k: v for k, v in model_obj.get('model_params', {}).items()
-            if k not in ['api_key', 'api_base']
-        }
-
-        # Media upload fields store {"url": ..., "local_path": ...} --
-        # extract just the URL before sending to the API.
-        for k, v in arguments.items():
-            if not isinstance(v, str):
-                continue
-            try:
-                obj = json.loads(v)
-            except (json.JSONDecodeError, TypeError):
-                continue
-            if isinstance(obj, dict) and len(obj) == 2:
-                if 'url' in obj and 'local_path' in obj:
-                    arguments[k] = obj['url']
+        arguments = {k: self._media_url(v) for k, v in arguments.items()}
 
         # Sonauto (v3 only) requires exactly one of prompt_strength and
         # style_scale to be > 1.0. style_scale defaults to 4.5 server-side
@@ -136,15 +90,7 @@ class SonautoProvider(Provider):
                 f"Sonauto API did not return a task_id: {body}"
             )
 
-        def request_id_generator():
-            yield json.dumps({
-                'request_id': task_id,
-                'model_name': model_name,
-                'provider': 'sonauto',
-                'status': 'queued',
-            })
-
-        return request_id_generator()
+        return self._queued('sonauto', task_id, model_name)
 
     async def get_request_status(self, model_name, request_id):
         """Return normalized status dict for a queued request.

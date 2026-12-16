@@ -8,6 +8,8 @@ from gui.gui_utils.icon_button import IconButton
 
 
 class PresetMenu(IconButton):
+    option_schema = []
+
     def __init__(self, parent, **kwargs):
         super().__init__(
             parent=parent,
@@ -17,11 +19,13 @@ class PresetMenu(IconButton):
         self.setToolTip('Presets')
         self.is_member_header = getattr(parent, 'is_member_header', True)
 
-        self.menu = QMenu(self)
+        self.menu = None
 
         self.clicked.connect(self.show_menu)
 
     def show_menu(self):
+        if self.menu is None:
+            self.menu = QMenu(self)
         self.menu.clear()
         self.build_menu(self.menu)
 

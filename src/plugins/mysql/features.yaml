@@ -1,0 +1,32 @@
+desc: A MySQL database connector, with a pool of connections shared safely
+  between threads.
+MysqlConnector:
+  desc: Registered as the `mysql` connector, with the query methods every
+    connector has.
+  connection config:
+    desc: The host, database, user and password come from the arguments, else
+      the `DB_HOST`, `DB_NAME`, `DB_USER` and `DB_PASSWORD` environment
+      variables, with `localhost` as the default host. Unset values are left
+      out. Connections autocommit, use utf8mb4 and the TRADITIONAL SQL mode.
+  connection pool:
+    desc: The pool is created on first use, 30 connections by default, and
+      each connection is given back to it after a query.
+  retries:
+    desc: A connection that fails is retried up to 3 times, waiting twice as
+      long each time, before the error is raised. A pool that can't be created
+      counts as a failed connection.
+  get_results():
+    desc: Returns the rows, the first column as a list, or the first two
+      columns as a dict. Any other return type is an error.
+  get_scalar():
+    desc: Returns the first value of the first row, or nothing when there are
+      no rows. It can be parsed as JSON.
+  execute():
+    desc: Runs a statement and returns the number of rows it changed. Without
+      autocommit it commits, or rolls back if it fails.
+  query errors:
+    desc: An error in a query is logged with the query and its parameters, and
+      raised.
+  disconnect():
+    desc: Closes the pooled connections and drops the pool, so the next query
+      makes a new one. Does nothing when there's no pool.

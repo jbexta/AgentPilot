@@ -1,0 +1,246 @@
+uuid: fb14bd04-d41a-4c2a-9b16-5575ace5aca0
+name: Builder
+config:
+  _TYPE: workflow
+  name: Builder
+  avatar_path: null
+  description: ''
+  members:
+  - id: '1'
+    linked_id: null
+    loc_x: 40
+    loc_y: 77
+    width: 450.0
+    height: 350.0
+    config:
+      _TYPE: user
+      name: You
+  - id: '8'
+    linked_id: null
+    loc_x: 336
+    loc_y: 127
+    width: 450.0
+    height: 350.0
+    config:
+      data: |-
+        Review your {% if workflow_depth > 0 %}further {% endif %}changes.
+        Fix any issues you find.
+        Simplify where you can.
+        Optimize for high performance.
+        {% if count(git_diff, '(?m)^\\+(?!\\+\\+ )') > 4 %}Try to considerably reduce the LOC, unless it would cost performance.
+        {% endif %}If nothing is worth changing, make no changes.
+      _format_block_keys:
+      - data
+      avatar_path: :/resources/icon-blocks.png
+      name: You
+      _TYPE: text
+      group.output_role: user
+      group.output_placeholder: ''
+      group.hide_bubbles: false
+  - id: '9'
+    linked_id: null
+    loc_x: 336
+    loc_y: 34
+    width: 450.0
+    height: 350.0
+    config:
+      _TYPE: workflow
+      name: apply_code_changes
+      avatar_path: ''
+      description: Reload changed modules, or offer a restart if other source files changed since the app loaded them.
+      members:
+      - id: '1'
+        linked_id: null
+        loc_x: 100
+        loc_y: 80
+        width: 450.0
+        height: 350.0
+        config:
+          language: Python
+          environment: 50
+          data: |
+            return system.manager.projects.apply_code_changes(params.get('context_id') or workflow.context_id)
+          _TYPE: code
+          name: Code block
+          group.output_role: block
+          group.output_placeholder: ''
+          group.hide_bubbles: true
+      inputs: []
+      options:
+        autorun: true
+        show_hidden_bubbles: false
+        show_nested_bubbles: false
+        mini_view: false
+      params: []
+      group.output_role: block
+      group.output_placeholder: ''
+      group.hide_bubbles: true
+  - id: '10'
+    linked_id: null
+    loc_x: 141
+    loc_y: 38
+    width: 450.0
+    height: 350.0
+    config:
+      _TYPE: workflow
+      name: Claude Code
+      avatar_path: ''
+      description: ''
+      members:
+      - id: '8'
+        linked_id: null
+        loc_x: 238
+        loc_y: 108
+        width: 450.0
+        height: 350.0
+        config:
+          chat.force_subscription: true
+          chat.strict_mcp: false
+          chat.share_session: true
+          chat.file_rewind: false
+          chat.claude_model: ''
+          chat.permission_mode: auto
+          chat.effort: medium
+          chat.verbatim_prompts: false
+          chat.sys_msg_mode: APPEND
+          chat.sys_msg: '{{ operating_in_agentpilot }}'
+          builtin_tools.bash: true
+          builtin_tools.read: true
+          builtin_tools.write: true
+          builtin_tools.edit: true
+          builtin_tools.agent: true
+          builtin_tools.glob: true
+          builtin_tools.grep: true
+          builtin_tools.webfetch: true
+          builtin_tools.websearch: true
+          custom_tools.data:
+          - folder:Application
+          hooks.data:
+          - entity: notify_task_caller:blocks:1f33499c-707a-45bd-955a-173b996a8529
+            event: PreToolUse
+            matcher: All
+          _format_block_keys:
+          - chat.sys_msg
+          _TYPE: claude_code
+          name: Claude_code
+      - id: '11'
+        linked_id: null
+        loc_x: 30
+        loc_y: 129
+        width: 450.0
+        height: 350.0
+        config:
+          _TYPE: user
+          name: You
+      inputs: []
+      options:
+        autorun: true
+        show_hidden_bubbles: false
+        show_nested_bubbles: false
+        mini_view: true
+      params: []
+  - id: '12'
+    linked_id: null
+    loc_x: 239
+    loc_y: 81
+    width: 450.0
+    height: 350.0
+    config:
+      from: '{{ project_name }}_builder_turn'
+      avatar_path: :/resources/icon-blocks.png
+      name: Git Diff
+      _TYPE: git_diff
+      group.output_role: block
+      group.output_placeholder: git_diff
+      group.hide_bubbles: true
+  - id: '13'
+    linked_id: entities.fb14bd04-d41a-4c2a-9b16-5575ace5aca0
+    loc_x: 438
+    loc_y: 80
+    width: 450.0
+    height: 350.0
+    config:
+      _TYPE: workflow
+      name: Builder
+      avatar_path: null
+      description: ''
+      members: []
+      inputs: []
+      options:
+        filter_role: All
+        confirm: false
+        stop_ends_turn: true
+        autorun: true
+        show_hidden_bubbles: false
+        show_nested_bubbles: true
+        mini_view: false
+      params: []
+  - id: '14'
+    linked_id: null
+    loc_x: 141
+    loc_y: 118
+    width: 450.0
+    height: 350.0
+    config:
+      checkpoint_name: '{{ project_name }}_builder_turn'
+      avatar_path: :/resources/icon-blocks.png
+      name: Git Checkpoint
+      _TYPE: git_checkpoint
+      group.output_role: block
+      group.output_placeholder: ''
+      group.hide_bubbles: true
+  inputs:
+  - source_member_id: '14'
+    target_member_id: '12'
+    config:
+      looper: false
+  - source_member_id: '12'
+    target_member_id: '9'
+    config:
+      looper: false
+      mappings.data: []
+      branch: null
+      conditional: true
+      condition: git_diff == "No changes."
+      name: Agent
+  - source_member_id: '10'
+    target_member_id: '12'
+    config:
+      looper: false
+  - source_member_id: '12'
+    target_member_id: '8'
+    config:
+      looper: false
+      mappings.data: []
+      branch: null
+      conditional: true
+      condition: git_diff != "No changes."
+  - source_member_id: '1'
+    target_member_id: '10'
+    config:
+      looper: false
+      mappings.data:
+      - source: Output
+        target: Message
+  - source_member_id: '1'
+    target_member_id: '14'
+    config:
+      looper: false
+  - source_member_id: '8'
+    target_member_id: '13'
+    config:
+      looper: false
+      mappings.data:
+      - source: Output
+        target: Message
+      name: Agent
+  options:
+    filter_role: All
+    confirm: false
+    stop_ends_turn: true
+    autorun: true
+    show_hidden_bubbles: false
+    show_nested_bubbles: true
+    mini_view: false
+  params: []
+kind: AGENT

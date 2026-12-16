@@ -1,14 +1,16 @@
 import asyncio
 import json
+import time
 from typing import Optional, Dict, List, Any
 
 from typing_extensions import override
 
-from plugins.workflows.members import Member
+from plugins.workflows.members import Member, UNLIMITED
 from gui import system
 
 from utils import sql
-from utils.messages import MessageHistory
+from utils.filesystem import get_application_path
+from plugins.workflows.utils.messages import MessageHistory
 from utils.helpers import set_module_type, try_parse_json
 from plugins.workflows.utils.workflows import merge_config_into_workflow_config, get_member_name_from_config
 
@@ -78,7 +80,7 @@ class Workflow(Member):
         self.config = merge_config_into_workflow_config(self.config)
         self.responding = False
         self.stop_requested = False
-
+        self._ready_at = 0.0  # when the chat is back within its speed
         self.members: Dict[str, Member] = {}  # id: member
         # self.boxes: List[set] = []
 
@@ -87,11 +89,9 @@ class Workflow(Member):
         self.behaviour = None
         self.live_clients = {}  # member_id: LiveClient, for members with live_client = True
 
-        self._visited_linked_ids = set()
-        if self._parent_workflow:
-            self._visited_linked_ids = getattr(
-                self._parent_workflow, '_visited_linked_ids', set()
-            )
+        self.linked_id = kwargs.get('linked_id') or self.config.get('linked_id')
+        # Nested in itself, so it loads its members only when it runs
+        self._lazy = bool(self.linked_id and self._parent_workflow and self._parent_workflow.is_linked(self.linked_id))
 
         self.load()
         self.receivable_function = self.behaviour.receive
@@ -108,8 +108,7 @@ class Workflow(Member):
             return None
         if self._context_id is None:
             return self._pending_chat_widget
-        from plugins.workflows.utils.runs import get_run_manager
-        return get_run_manager().get_display(self._context_id)
+        return system.manager.runs.get_display(self._context_id)
 
     @property
     def INPUTS(self):
@@ -188,6 +187,16 @@ class Workflow(Member):
         return self.get_from_root('_chat_title')
 
     @property
+    def stop_requested(self) -> bool:
+        """Set on this workflow or any workflow it is nested in."""
+        return self._stop_requested or bool(
+            self._parent_workflow and self._parent_workflow.stop_requested)
+
+    @stop_requested.setter
+    def stop_requested(self, value: bool):
+        self._stop_requested = value
+
+    @property
     def leaf_id(self) -> int:
         return self.get_from_root('_leaf_id')
 
@@ -197,16 +206,28 @@ class Workflow(Member):
 
     @property
     def params(self) -> Dict[str, Any]:
-        """The workflow's params, after the name and working dir of the
-        project its context is in."""
-        projects = getattr(system.manager, 'projects', None)
-        project = projects.get_context_project(self.context_id) if projects else None
-        name, config = project or ('', {})
-        return {
-            'cwd': config.get('working_dir', ''),
-            'project_name': name,
-            **self._params,
-        }
+        """The workflow's params, after its parent's, or else the working dir
+        of its context, defaulting to the app's, and the name of the project
+        it's in. ``workflow_depth`` is how many workflows it's nested in.
+        Empty params take their default, and ``{app_dir}`` in a param is the
+        app's directory."""
+        if self._parent_workflow:
+            inherited = self._parent_workflow.params
+            inherited['workflow_depth'] += 1
+        else:
+            projects = getattr(system.manager, 'projects', None)
+            project = projects.get_context_project(self.context_id) if projects else None
+            inherited = {
+                'cwd': (projects.get_context_cwd(self.context_id) if projects else '') or get_application_path(),
+                'project_name': project[0] if project else '',
+                'workflow_depth': 0,
+            }
+        params = {**inherited, **self._params}
+        for param in self.config.get('params', []):
+            value = params.get(param['name']) or param.get('default')
+            if isinstance(value, str) and value:
+                params[param['name']] = value.replace('{app_dir}', get_application_path())
+        return params
 
     @params.setter
     def params(self, value):
@@ -246,9 +267,28 @@ class Workflow(Member):
 
         widget = self._pending_chat_widget
         if widget is not None and widget.workflow is self:
-            from plugins.workflows.utils.runs import get_run_manager
-            get_run_manager().register_display(self.context_id, widget)
+            system.manager.runs.register_display(self.context_id, widget)
         return self.context_id
+
+    def speed_override(self):
+        """The root workflow's `Speed` option, None when it's off."""
+        if self._parent_workflow:
+            return self._parent_workflow.speed_override()
+        return self.config.get('options', {}).get('speed_override')
+
+    async def pace(self, step_time: float, speed):
+        """After a step that took *step_time*, wait until the chat, with all
+        its nested workflows and agents, is back within `speed()`
+        agent-seconds per second. Wakes early on stop or once unlimited."""
+        root = self
+        while root._parent_workflow:
+            root = root._parent_workflow
+        if speed() >= UNLIMITED:
+            return
+        now = time.monotonic()
+        root._ready_at = max(root._ready_at, now - step_time) + step_time / speed()
+        while not self.stop_requested and time.monotonic() < root._ready_at and speed() < UNLIMITED:
+            await asyncio.sleep(0.1)
 
     def get_from_root(self, attr_name) -> Any:
         if hasattr(self, attr_name):
@@ -285,7 +325,10 @@ class Workflow(Member):
 
         workflow_options = self.config.get('options', {})
         self.autorun = workflow_options.get('autorun', True)
-        self.load_members()
+        if self._lazy:
+            self.update_behaviour()
+        else:
+            self.load_members()
 
         if self._parent_workflow is None:
             # Load base workflow
@@ -296,12 +339,18 @@ class Workflow(Member):
     @override
     async def run(self):
         self.ensure_context()
+        if self._lazy:
+            self._lazy = False
+            self.load_members()
+            self.receivable_function = self.behaviour.receive
         async for key, chunk in super().run():
             yield key, chunk
 
     def load_members(self):
         # # Get members and inputs from the loaded json config
         # # self.config = merge_config_into_workflow_config(self.config)
+        from plugins.workflows.utils.workflows import resolve_members
+        self.config['members'] = resolve_members(self.config)['members']
         members = self.config['members']
         # # if self.config.get('_TYPE', 'agent') == 'workflow':
         # #     members = self.config['members']
@@ -316,8 +365,12 @@ class Workflow(Member):
 
         members = sorted(members, key=lambda x: x['loc_x'])
 
+        running = {
+            member_id: member for member_id, member in self.members.items()
+            if getattr(member, 'responding', False)
+        }
         if self.members:  # close any open live voice sessions before rebuilding members
-            self.close()
+            self.close(keep=running.values())
         self.members = {}  #!looper!#
         # self.boxes = []
         iterable = iter(members)
@@ -325,28 +378,14 @@ class Workflow(Member):
             try:
                 member_dict = next(iterable)
             except StopIteration:  # todo temp make nicer
-                iterable = iter(members)
-                continue
+                break
 
             member_id = str(member_dict['id'])
             if self._parent_workflow:
                 pass
             entity_id = member_dict.get('agent_id', None)
             member_config = member_dict.get('config', {})
-
-            # Resolve linked config from source entity at runtime
             linked_id = member_dict.get('linked_id', None)
-            if linked_id:
-                if linked_id in self._visited_linked_ids:
-                    members.remove(member_dict)
-                    iterable = iter(members)
-                    continue
-                self._visited_linked_ids.add(linked_id)
-                from plugins.workflows.utils.workflows import resolve_linked_config
-                resolved = resolve_linked_config(linked_id)
-                if resolved is not None:
-                    member_config = resolved
-                    member_dict['config'] = resolved
             loc_x = member_dict.get('loc_x', 50)
             loc_y = member_dict.get('loc_y', 0)
 
@@ -362,6 +401,12 @@ class Workflow(Member):
                 if not all((inp_id in self.members) for inp_id in member_input_ids):
                     continue
 
+            if member_id in running:
+                self.members[member_id] = running[member_id]
+                members.remove(member_dict)
+                iterable = iter(members)
+                continue
+
             # Instantiate the member
             member_type = member_dict.get('config', {}).get('_TYPE', 'agent')
             kwargs = dict(main=self.main,
@@ -371,7 +416,8 @@ class Workflow(Member):
                           agent_id=entity_id,
                           loc_x=loc_x,
                           loc_y=loc_y,
-                          inputs=member_input_ids)
+                          inputs=member_input_ids,
+                          linked_id=linked_id)
 
             member_class = system.manager.modules.get_module_class(
                 module_type='Members',
@@ -384,10 +430,9 @@ class Workflow(Member):
                 continue
 
             member = member_class(**kwargs)
-
             member.load()
             if getattr(member, 'live_client', False):
-                from plugins.workflows.live import LiveClient
+                from plugins.workflows.utils.live import LiveClient
                 self.live_clients[member_id] = LiveClient(member)
 
             # if member.receivable_function:
@@ -437,6 +482,10 @@ class Workflow(Member):
 
         self.update_behaviour()
 
+    def is_linked(self, linked_id) -> bool:
+        """Whether this workflow, or one it's nested in, links to `linked_id`."""
+        return self.linked_id == linked_id or bool(self._parent_workflow and self._parent_workflow.is_linked(linked_id))
+
     def walk_inputs_recursive(self, member_id: str, search_list: set) -> bool:  #!asyncrecdupe!#
         member = self.members[member_id]  #!params!#
         found = False
@@ -484,6 +533,23 @@ class Workflow(Member):
         """Returns True if the next expected member is the last member"""
         only_one_empty = len([member for member in self.get_members() if member.turn_output is None]) == 1
         return only_one_empty  #!99!#  #!looper!#
+
+    def delegate_inputs(self):
+        """The inputs wired from a `DELEGATE OUT`. Their targets are run by
+        the source's delegations instead of by the workflow."""
+        return [
+            input_info for input_info in self.config.get('inputs', [])
+            if any(mapping.get('source') == 'DELEGATE OUT'
+                   for mapping in input_info['config'].get('mappings.data', []))
+        ]
+
+    def loop_members(self, source_id, target_id):
+        """Ids of the members a loop runs again, from its target to its source."""
+        ids = list(self.members)
+        if target_id not in ids:
+            return []
+        ids = ids[ids.index(target_id):]
+        return ids[:ids.index(source_id) + 1] if source_id in ids else ids
 
     def member_looper_output(self, member_id):
         if member_id == '8':
@@ -563,14 +629,15 @@ class Workflow(Member):
         """Passthrough to grow an existing message row in place (live streaming)."""
         return self.message_history.update_message(msg_id, content)
 
-    def close(self):
+    def close(self, keep=()):
         """Stop this workflow's live voice clients.
 
         Called when the workflow is being replaced/discarded (context switch,
         reload, app close) so open websockets and audio devices don't leak.
+        Nested workflows in *keep* are left open.
         """
         for member in list(self.members.values()):
-            if isinstance(member, Workflow):
+            if isinstance(member, Workflow) and member not in keep:
                 try:
                     member.close()
                 except Exception:
@@ -651,12 +718,22 @@ class Workflow(Member):
         )
         self.behaviour = behaviour(self)
 
-    def get_final_message(self, filter_role='all'):
-        """Returns the final output of the workflow"""
-        # todo check
-        matched_msgs = [m for m in self.message_history.get(base_member_id=self.full_member_id())
-                        if m['role'] == filter_role or filter_role == 'all']
-        return None if not matched_msgs else matched_msgs[-1]
+    def get_final_message(self, after_id=0):
+        """The workflow's output: its members' last assistant message, else
+        their last one with visible bubbles, else their last one."""
+        prefix = f'{self.full_member_id()}.' if self._parent_workflow else ''
+        msgs = [m for m in reversed(self.message_history.messages)
+                if m.id > after_id and m.member_id.startswith(prefix)
+                and m.role != 'hidden']
+
+        def visible(msg):
+            workflow = self.message_history.get_workflow_from_full_member_id(msg.member_id)
+            member = workflow.members.get(msg.member_id.split('.')[-1])
+            return not (member and member.config.get('group.hide_bubbles'))
+
+        return (next((m for m in msgs if m.role == 'assistant'), None)
+                or next((m for m in msgs if visible(m)), None)
+                or next(iter(msgs), None))
 
     async def send_message(
         self,
@@ -684,7 +761,7 @@ class Workflow(Member):
         # if as_member_id == workflow_first_member.member_id and last_msg:
         #     toggle_alt_turn = True
 
-        if alt_turn:
+        if alt_turn is not None:
             self.message_history.alt_turn_state = alt_turn
         # elif toggle_alt_turn:
         #     state = self.message_history.alt_turn_state
@@ -711,6 +788,7 @@ class Workflow(Member):
             self.chat_widget.message_collection.refresh_waiting_bar()
             self.chat_widget.workflow_settings.refresh_member_highlights()
             safe_single_shot(5, lambda: self.chat_widget.message_collection.scroll_to_end())
+            asyncio.ensure_future(self.chat_widget.try_generate_title())
 
         # if last_msg:
         #     # Collapse button
